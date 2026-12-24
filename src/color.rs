@@ -101,6 +101,11 @@ pub fn blended_spectral_colors(
         .iter()
         .map(|val| mix_bands(*val, &palette).map(|component| component * val.all))
         .collect::<Vec<_>>();
+    // The weight of adjacent colors by distance, limited to those in range
+    #[expect(clippy::cast_precision_loss)]
+    let proximities = (0..vals.len().min(blend_radius.saturating_add(1)))
+        .map(|distance| 1.0 - distance as f32 / (*blend_radius as f32 + 1.0))
+        .collect::<Vec<_>>();
     (0..vals.len())
         .map(|index| {
             let start = index.saturating_sub(*blend_radius);
@@ -110,9 +115,7 @@ pub fn blended_spectral_colors(
                 .min(vals.len());
             let mut sum = [0.0; 3];
             for (other, color) in weighted_colors[start..end].iter().enumerate() {
-                let distance = index.abs_diff(start + other);
-                #[expect(clippy::cast_precision_loss)]
-                let proximity = 1.0 - distance as f32 / (*blend_radius as f32 + 1.0);
+                let proximity = proximities[index.abs_diff(start + other)];
                 for (sum, component) in sum.iter_mut().zip(color) {
                     *sum += proximity * component;
                 }
@@ -279,10 +282,7 @@ mod tests {
         // Not affected if farther away than the radius
         assert_near(Some(colors[0]), colors[7]);
         assert_near(Some(colors[39]), colors[32]);
-        for adjacent in colors.windows(2) {
-            let [left, right] = adjacent else {
-                unreachable!()
-            };
+        for [left, right] in colors.array_windows() {
             // Gradual transition from red to blue
             assert!(left.0 >= right.0 - 1e-3 && left.2 <= right.2 + 1e-3);
             assert!((left.0 - right.0).abs() < 0.3);

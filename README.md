@@ -72,6 +72,6 @@ the Mozilla Public License 2.0 (MPL-2.0).
 It is required to add the following header with the corresponding
 [SPDX short identifier](https://spdx.dev/ids/) to the top of each file:
 
-```rust
+```text
 // SPDX-License-Identifier: MPL-2.0
 ```

@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: The audio-viz authors
 // SPDX-License-Identifier: MPL-2.0
 
-#![expect(rustdoc::invalid_rust_codeblocks)]
 #![doc = include_str!("../README.md")]
 
 mod color;

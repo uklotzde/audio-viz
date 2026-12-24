@@ -151,10 +151,9 @@ const MIN_FILTER_STATE: f64 = 1e-30;
 ///
 /// The states of slow filters almost cancel out each other. Flushing only one
 /// of them would excite the filter again and it never settles.
-const fn flush_to_zero(filter: &mut DirectForm2Transposed<f64>) {
+fn flush_to_zero(filter: &mut DirectForm2Transposed<f64>) {
     if filter.s1.abs() < MIN_FILTER_STATE && filter.s2.abs() < MIN_FILTER_STATE {
-        filter.s1 = 0.0;
-        filter.s2 = 0.0;
+        filter.reset_state();
     }
 }
 
@@ -279,14 +278,14 @@ struct FilteredWaveformBinAccumulator {
 }
 
 impl FilteredWaveformBinAccumulator {
-    fn add_sample(&mut self, filter_bank: &mut ThreeBandFilterBank, sample: f32) {
+    fn add_sample(&mut self, sample: &FilteredSample) {
         self.sample_count += 1;
         let FilteredSample {
             all,
             low,
             mid,
             high,
-        } = filter_bank.run(sample);
+        } = *sample;
         self.all.add_sample(all);
         self.low.add_sample(low);
         self.mid.add_sample(mid);
@@ -431,10 +430,6 @@ impl WaveformFilter {
         f64::from(self.sample_rate_hz) / self.samples_per_bin
     }
 
-    fn finish_bin(&mut self) -> Option<FilteredWaveformBin> {
-        std::mem::take(&mut self.filtered_accumulator).finish()
-    }
-
     /// Add the next sample of a mono signal
     ///
     /// See also: [`Self::add_frame()`]
@@ -458,7 +453,7 @@ impl WaveformFilter {
         let frame = if frame.is_empty() { &[0.0] } else { frame };
         let next_bin = if self.pending_samples_count >= self.samples_per_bin {
             self.pending_samples_count -= self.samples_per_bin;
-            self.finish_bin()
+            std::mem::take(&mut self.filtered_accumulator).finish()
         } else {
             None
         };
@@ -466,7 +461,8 @@ impl WaveformFilter {
             self.filter_banks.push(self.initial_filter_bank.clone());
         }
         for (filter_bank, sample) in self.filter_banks.iter_mut().zip(frame) {
-            self.filtered_accumulator.add_sample(filter_bank, *sample);
+            self.filtered_accumulator
+                .add_sample(&filter_bank.run(*sample));
         }
         self.pending_samples_count += 1.0;
         next_bin
@@ -476,8 +472,8 @@ impl WaveformFilter {
     ///
     /// The last bin might cover fewer samples than all preceding bins.
     #[must_use]
-    pub fn finish(mut self) -> Option<FilteredWaveformBin> {
-        self.finish_bin()
+    pub fn finish(self) -> Option<FilteredWaveformBin> {
+        self.filtered_accumulator.finish()
     }
 }
 
@@ -487,16 +483,23 @@ mod tests {
 
     use super::*;
 
-    fn collect_bins(
+    fn collect_frame_bins<const N: usize>(
         mut filter: WaveformFilter,
-        samples: impl IntoIterator<Item = f32>,
+        frames: impl IntoIterator<Item = [f32; N]>,
     ) -> Vec<FilteredWaveformBin> {
-        let mut bins: Vec<_> = samples
+        let mut bins: Vec<_> = frames
             .into_iter()
-            .filter_map(|sample| filter.add_sample(sample))
+            .filter_map(|frame| filter.add_frame(&frame))
             .collect();
         bins.extend(filter.finish());
         bins
+    }
+
+    fn collect_bins(
+        filter: WaveformFilter,
+        samples: impl IntoIterator<Item = f32>,
+    ) -> Vec<FilteredWaveformBin> {
+        collect_frame_bins(filter, samples.into_iter().map(|sample| [sample]))
     }
 
     /// 1 second of a full-scale sine wave with the default sample rate
@@ -518,12 +521,7 @@ mod tests {
             let bins = collect_bins(WaveformFilter::default(), samples);
             assert!(bins.len() > 1);
             for bin in bins {
-                for val in [bin.peak(), bin.energy()] {
-                    assert_eq!(val.all, 0.0);
-                    assert_eq!(val.low, 0.0);
-                    assert_eq!(val.mid, 0.0);
-                    assert_eq!(val.high, 0.0);
-                }
+                assert_eq!(bin, FilteredWaveformBin::default());
             }
         }
     }
@@ -647,20 +645,13 @@ mod tests {
         assert!(peak.all < 0.55, "{}", peak.all);
     }
 
-    fn collect_stereo_bins(frames: impl IntoIterator<Item = [f32; 2]>) -> Vec<FilteredWaveformBin> {
-        let mut filter = WaveformFilter::default();
-        let mut bins: Vec<_> = frames
-            .into_iter()
-            .filter_map(|frame| filter.add_frame(&frame))
-            .collect();
-        bins.extend(filter.finish());
-        bins
-    }
-
     #[test]
     fn identical_channels_equal_mono() {
         let mono = collect_bins(WaveformFilter::default(), sine(100.0));
-        let stereo = collect_stereo_bins(sine(100.0).map(|sample| [sample; 2]));
+        let stereo = collect_frame_bins(
+            WaveformFilter::default(),
+            sine(100.0).map(|sample| [sample; 2]),
+        );
         assert_eq!(mono.len(), stereo.len());
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
@@ -672,7 +663,10 @@ mod tests {
     #[test]
     fn opposite_phases_do_not_cancel_out() {
         let mono = collect_bins(WaveformFilter::default(), sine(100.0));
-        let stereo = collect_stereo_bins(sine(100.0).map(|sample| [sample, -sample]));
+        let stereo = collect_frame_bins(
+            WaveformFilter::default(),
+            sine(100.0).map(|sample| [sample, -sample]),
+        );
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
         }
@@ -683,7 +677,10 @@ mod tests {
         // The energy of a full-scale signal would be clamped.
         let samples = || sine(100.0).map(|sample| 0.5 * sample);
         let mono = collect_bins(WaveformFilter::default(), samples());
-        let stereo = collect_stereo_bins(samples().map(|sample| [sample, 0.0]));
+        let stereo = collect_frame_bins(
+            WaveformFilter::default(),
+            samples().map(|sample| [sample, 0.0]),
+        );
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
             let expected = mono.all.energy * std::f32::consts::FRAC_1_SQRT_2;

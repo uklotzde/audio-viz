@@ -37,6 +37,8 @@ pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<Fil
         .map(|index| {
             let start = start_of(index);
             let end = start_of(index + 1).max(start + 1);
+            // The first of multiple, equally loud bins wins. `Iterator::max_by()`
+            // would return the last one, which might have a different color.
             bins[start + 1..end]
                 .iter()
                 .fold(bins[start], |loudest, bin| {
@@ -93,39 +95,6 @@ pub fn normalize_bins(bins: &mut [FilteredWaveformBin]) {
     }
 }
 
-impl FilteredWaveformBin {
-    /// Merge multiple bins into a single bin
-    ///
-    /// The result contains the maximum of the peak values and the root mean
-    /// square of the energy values. All bins are supposed to cover the same
-    /// number of samples. Returns an empty bin if the slice is empty.
-    #[must_use]
-    pub fn merge(bins: &[Self]) -> Self {
-        let merge_band = |band: fn(&Self) -> WaveformBin| merge_band(bins.iter().map(band));
-        Self {
-            all: merge_band(|bin| bin.all),
-            low: merge_band(|bin| bin.low),
-            mid: merge_band(|bin| bin.mid),
-            high: merge_band(|bin| bin.high),
-        }
-    }
-}
-
-fn merge_band(bins: impl ExactSizeIterator<Item = WaveformBin>) -> WaveformBin {
-    if bins.len() == 0 {
-        return Default::default();
-    }
-    #[expect(clippy::cast_precision_loss)]
-    let count = bins.len() as f64;
-    let (peak, sum) = bins.fold((0.0f32, 0.0), |(peak, sum), bin| {
-        let energy = f64::from(bin.energy);
-        (peak.max(bin.peak), sum + energy * energy)
-    });
-    #[expect(clippy::cast_possible_truncation)]
-    let energy = (sum / count).sqrt() as f32;
-    WaveformBin { peak, energy }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -145,26 +114,6 @@ mod tests {
 
     fn assert_near(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 1e-6, "{actual} <> {expected}");
-    }
-
-    #[test]
-    fn merge_bins() {
-        let merged = FilteredWaveformBin::merge(&[bin(0.4, 0.3), bin(0.8, 0.1), bin(0.2, 0.0)]);
-        // sqrt((0.09 + 0.01 + 0.0) / 3)
-        let energy = 0.182_574_19;
-        for (band, factor) in [
-            (merged.all, 1.0),
-            (merged.low, 0.75),
-            (merged.mid, 0.5),
-            (merged.high, 0.25),
-        ] {
-            assert_near(band.peak, factor * 0.8);
-            assert_near(band.energy, factor * energy);
-        }
-        assert_eq!(
-            FilteredWaveformBin::merge(&[]),
-            FilteredWaveformBin::default()
-        );
     }
 
     #[test]

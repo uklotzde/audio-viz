@@ -10,21 +10,17 @@
 pub struct WaveformVal(pub u8);
 
 impl WaveformVal {
-    const MIN_VAL: u8 = u8::MIN;
-    const MAX_VAL: u8 = u8::MAX;
-
     /// Values outside of the range `0..=1` are clamped and NaN becomes 0.
     #[must_use]
     pub fn from_f32(val: f32) -> Self {
-        let mapped = (val * (f32::from(Self::MAX_VAL) + 1.0))
-            .clamp(f32::from(Self::MIN_VAL), f32::from(Self::MAX_VAL));
+        // The cast saturates and converts NaN to 0.
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        Self(mapped as u8)
+        Self((val * 256.0) as u8)
     }
 
     #[must_use]
     pub fn to_f32(self) -> f32 {
-        f32::from(self.0) / f32::from(Self::MAX_VAL)
+        f32::from(self.0) / f32::from(u8::MAX)
     }
 
     #[must_use]
@@ -154,6 +150,37 @@ impl FilteredWaveformBin {
         debug_assert!(geometric_mean >= 0.0);
         geometric_mean / arithmetic_mean
     }
+
+    /// Merge multiple bins into a single bin
+    ///
+    /// The result contains the maximum of the peak values and the root mean
+    /// square of the energy values. All bins are supposed to cover the same
+    /// number of samples. Returns an empty bin if the slice is empty.
+    #[must_use]
+    pub fn merge(bins: &[Self]) -> Self {
+        let merge_band = |band: fn(&Self) -> WaveformBin| merge_band(bins.iter().map(band));
+        Self {
+            all: merge_band(|bin| bin.all),
+            low: merge_band(|bin| bin.low),
+            mid: merge_band(|bin| bin.mid),
+            high: merge_band(|bin| bin.high),
+        }
+    }
+}
+
+fn merge_band(bins: impl ExactSizeIterator<Item = WaveformBin>) -> WaveformBin {
+    if bins.len() == 0 {
+        return Default::default();
+    }
+    #[expect(clippy::cast_precision_loss)]
+    let count = bins.len() as f64;
+    let (peak, sum) = bins.fold((0.0f32, 0.0), |(peak, sum), bin| {
+        let energy = f64::from(bin.energy);
+        (peak.max(bin.peak), sum + energy * energy)
+    });
+    #[expect(clippy::cast_possible_truncation)]
+    let energy = (sum / count).sqrt() as f32;
+    WaveformBin { peak, energy }
 }
 
 /// Compact representation of [`WaveformBin`]
@@ -234,22 +261,16 @@ mod tests {
 
     #[test]
     fn waveform_val_from_f32() {
-        assert_eq!(
-            WaveformVal::from_f32(0.0),
-            WaveformVal(WaveformVal::MIN_VAL)
-        );
+        assert_eq!(WaveformVal::from_f32(0.0), WaveformVal(0));
         assert_eq!(WaveformVal::from_f32(0.25), WaveformVal(64));
         assert_eq!(WaveformVal::from_f32(0.5), WaveformVal(128));
         assert_eq!(WaveformVal::from_f32(0.75), WaveformVal(192));
-        assert_eq!(
-            WaveformVal::from_f32(1.0),
-            WaveformVal(WaveformVal::MAX_VAL)
-        );
+        assert_eq!(WaveformVal::from_f32(1.0), WaveformVal(255));
     }
 
     #[test]
     fn waveform_val_to_from_f32() {
-        for val in WaveformVal::MIN_VAL..=WaveformVal::MAX_VAL {
+        for val in 0..=u8::MAX {
             let val = WaveformVal(val);
             assert_eq!(val, WaveformVal::from_f32(val.to_f32()));
         }
@@ -281,9 +302,44 @@ mod tests {
     }
 
     #[test]
+    fn merge_bins() {
+        let bin = |peak: f32, energy: f32| {
+            let scaled = |factor| WaveformBin {
+                peak: peak * factor,
+                energy: energy * factor,
+            };
+            FilteredWaveformBin {
+                all: scaled(1.0),
+                low: scaled(0.75),
+                mid: scaled(0.5),
+                high: scaled(0.25),
+            }
+        };
+        let assert_near = |actual: f32, expected: f32| {
+            assert!((actual - expected).abs() < 1e-6, "{actual} <> {expected}");
+        };
+        let merged = FilteredWaveformBin::merge(&[bin(0.4, 0.3), bin(0.8, 0.1), bin(0.2, 0.0)]);
+        // sqrt((0.09 + 0.01 + 0.0) / 3)
+        let energy = 0.182_574_19;
+        for (band, factor) in [
+            (merged.all, 1.0),
+            (merged.low, 0.75),
+            (merged.mid, 0.5),
+            (merged.high, 0.25),
+        ] {
+            assert_near(band.peak, factor * 0.8);
+            assert_near(band.energy, factor * energy);
+        }
+        assert_eq!(
+            FilteredWaveformBin::merge(&[]),
+            FilteredWaveformBin::default()
+        );
+    }
+
+    #[test]
     fn spectral_flatness_one() {
         for val in 0..=u8::MAX {
-            let val = f32::from(val) / f32::from(u8::MAX);
+            let val = WaveformVal(val).to_f32();
             let bin = WaveformBin {
                 peak: val,
                 energy: val,
