@@ -25,6 +25,11 @@ pub enum InputWeighting {
     /// frequencies strongly, e.g. by 30 dB at 50 Hz. Kicks nearly vanish from
     /// both the height and the color of the waveform.
     ///
+    /// The default [`SpectralColorConfig::gains`](crate::SpectralColorConfig::gains)
+    /// amplify high frequencies even more. Replace them with
+    /// [`SpectralGains::UNITY`](crate::SpectralGains::UNITY) or even lower gains
+    /// for the mid and high bands.
+    ///
     /// High frequencies are attenuated too much when approaching half the
     /// sample rate.
     ///

@@ -152,6 +152,11 @@ pub struct SpectralColorConfig {
     /// [`SpectralGains::for_crossovers()`] for custom crossover frequencies or
     /// [`SpectralGains::UNITY`] for disabling the compensation.
     ///
+    /// The default gains are not suitable for
+    /// [`InputWeighting::A`](crate::InputWeighting::A), which already attenuates
+    /// the bass. The color of the high band would dominate. Use
+    /// [`SpectralGains::UNITY`] or even lower gains for the mid and high bands.
+    ///
     /// Only affects the colors, in contrast to
     /// [`InputWeighting`](crate::InputWeighting) that also affects the height
     /// of the waveform.
