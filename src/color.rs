@@ -76,7 +76,8 @@ impl SpectralGains {
     /// Compensate for the lower level of high frequencies in music
     ///
     /// Rounded result of [`Self::for_crossovers()`] for the default crossover
-    /// frequencies. The same assumptions and limitations apply.
+    /// frequencies and common sample rates of at least 32 kHz. The same
+    /// assumptions and limitations apply.
     pub const MUSIC: Self = Self {
         low: 1.0,
         mid: 1.5,
@@ -93,9 +94,13 @@ impl SpectralGains {
     /// - The gains are not suitable for [`InputWeighting::A`](crate::InputWeighting::A),
     ///   which already attenuates the bass.
     ///
-    /// The frequencies must be valid, see [`ThreeBandFilterFreqConfig`].
+    /// The high band ends at half the sample rate, if that is lower than 16 kHz.
+    /// It then contains less energy and needs a higher gain.
+    ///
+    /// Both the frequencies and the sample rate must be valid, see
+    /// [`ThreeBandFilterFreqConfig`].
     #[must_use]
-    pub fn for_crossovers(filter_freqs: &ThreeBandFilterFreqConfig) -> Self {
+    pub fn for_crossovers(filter_freqs: &ThreeBandFilterFreqConfig, sample_rate_hz: f32) -> Self {
         let ThreeBandFilterFreqConfig {
             low_lp_hz,
             low_hp_hz,
@@ -106,10 +111,14 @@ impl SpectralGains {
         // of a band is the integral of this density, except for a common factor.
         let power = |min_hz: f32, max_hz: f32| min_hz.sqrt().recip() - max_hz.sqrt().recip();
         // The low and high bands cover at least one octave. Otherwise they would
-        // be empty for extreme crossover frequencies.
+        // be empty for extreme crossover frequencies, although the slopes of the
+        // filters always pass some energy.
         let low = power(MUSIC_MIN_FREQ_HZ.min(low_lp_hz / 2.0), low_lp_hz);
         let mid = power(low_hp_hz, high_lp_hz);
-        let high = power(high_hp_hz, MUSIC_MAX_FREQ_HZ.max(high_hp_hz * 2.0));
+        let high_max_hz = MUSIC_MAX_FREQ_HZ
+            .max(high_hp_hz * 2.0)
+            .min(sample_rate_hz / 2.0);
+        let high = power(high_hp_hz.min(high_max_hz / 2.0), high_max_hz);
         Self {
             low: 1.0,
             mid: (low / mid).sqrt(),
@@ -149,7 +158,8 @@ pub struct SpectralColorConfig {
     /// The level of music usually decreases towards higher frequencies, i.e.
     /// the color of the low band would dominate. The default gains
     /// ([`SpectralGains::MUSIC`]) compensate for this. Use
-    /// [`SpectralGains::for_crossovers()`] for custom crossover frequencies or
+    /// [`SpectralGains::for_crossovers()`] for custom crossover frequencies and
+    /// sample rates lower than 32 kHz or
     /// [`SpectralGains::UNITY`] for disabling the compensation.
     ///
     /// The default gains are not suitable for
@@ -443,7 +453,7 @@ mod tests {
     #[test]
     fn default_gains_match_default_crossovers() {
         let SpectralGains { low, mid, high } =
-            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig::DEFAULT);
+            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig::DEFAULT, 44_100.0);
         for (calculated, rounded) in [
             (low, SpectralGains::MUSIC.low),
             (mid, SpectralGains::MUSIC.mid),
@@ -459,12 +469,15 @@ mod tests {
     #[test]
     fn gains_for_custom_crossovers() {
         let gains = |low_mid_hz, mid_high_hz| {
-            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig {
-                low_lp_hz: low_mid_hz,
-                low_hp_hz: low_mid_hz,
-                high_lp_hz: mid_high_hz,
-                high_hp_hz: mid_high_hz,
-            })
+            SpectralGains::for_crossovers(
+                &ThreeBandFilterFreqConfig {
+                    low_lp_hz: low_mid_hz,
+                    low_hp_hz: low_mid_hz,
+                    high_lp_hz: mid_high_hz,
+                    high_hp_hz: mid_high_hz,
+                },
+                44_100.0,
+            )
         };
         let SpectralGains { low, mid, high } = gains(300.0, 4000.0);
         assert_near(Some((low, mid, high)), (1.0, 1.725, 3.974));
@@ -475,6 +488,20 @@ mod tests {
                 assert!(gain.is_finite() && gain > 0.0, "{gain}");
             }
         }
+    }
+
+    #[test]
+    fn gains_for_low_sample_rates() {
+        let high_gain = |sample_rate_hz| {
+            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig::DEFAULT, sample_rate_hz).high
+        };
+        // Not affected
+        assert!((high_gain(32_000.0) - high_gain(96_000.0)).abs() < 1e-3);
+        // The high band only covers 2 to 4 kHz.
+        assert!((high_gain(8000.0) - 4.133).abs() < 1e-3);
+        // Almost no high band
+        let high_gain = high_gain(4001.0);
+        assert!(high_gain > 1.0 && high_gain < 5.0, "{high_gain}");
     }
 
     #[test]
