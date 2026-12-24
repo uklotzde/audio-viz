@@ -5,7 +5,9 @@ use std::fmt;
 
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
-use super::{FilteredWaveformBin, InputWeighting, WaveformBin, weighting::new_weighting_filters};
+use super::{
+    Bands, FilteredWaveformBin, InputWeighting, WaveformBin, weighting::new_weighting_filters,
+};
 
 // Only needed for default initialization.
 const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
@@ -213,7 +215,7 @@ impl ThreeBandFilterBank {
         }
     }
 
-    fn run(&mut self, sample: f32) -> FilteredSample {
+    fn run(&mut self, sample: f32) -> Bands<f64> {
         // A single non-finite sample would permanently corrupt the state of
         // the recursive filters. Replace it with silence.
         let sample = if sample.is_finite() { sample } else { 0.0 };
@@ -227,7 +229,7 @@ impl ThreeBandFilterBank {
         let low = run_cascade(low_lp, all);
         let mid = run_cascade(mid_bp, all);
         let high = run_cascade(high_hp, all);
-        FilteredSample {
+        Bands {
             all,
             low,
             mid,
@@ -240,14 +242,6 @@ impl ThreeBandFilterBank {
 struct WaveformBinAccumulator {
     peak: f64,
     rms_sum: f64,
-}
-
-#[derive(Debug)]
-struct FilteredSample {
-    all: f64,
-    low: f64,
-    mid: f64,
-    high: f64,
 }
 
 impl WaveformBinAccumulator {
@@ -275,50 +269,28 @@ impl WaveformBinAccumulator {
 #[derive(Debug, Default)]
 struct FilteredWaveformBinAccumulator {
     sample_count: u64,
-    all: WaveformBinAccumulator,
-    low: WaveformBinAccumulator,
-    mid: WaveformBinAccumulator,
-    high: WaveformBinAccumulator,
+    bands: Bands<WaveformBinAccumulator>,
 }
 
 impl FilteredWaveformBinAccumulator {
-    fn add_sample(&mut self, sample: &FilteredSample) {
+    fn add_sample(&mut self, sample: Bands<f64>) {
         self.sample_count += 1;
-        let FilteredSample {
-            all,
-            low,
-            mid,
-            high,
-        } = *sample;
-        self.all.add_sample(all);
-        self.low.add_sample(low);
-        self.mid.add_sample(mid);
-        self.high.add_sample(high);
+        for (band, sample) in self.bands.each_mut().into_iter().zip(sample.into_array()) {
+            band.add_sample(sample);
+        }
     }
 
     fn finish(self) -> Option<FilteredWaveformBin> {
         let Self {
             sample_count,
-            all,
-            low,
-            mid,
-            high,
+            bands,
         } = self;
         if sample_count == 0 {
             return None;
         }
         #[expect(clippy::cast_precision_loss)]
         let rms_div = sample_count as f64;
-        let all = all.finish(rms_div);
-        let low = low.finish(rms_div);
-        let mid = mid.finish(rms_div);
-        let high = high.finish(rms_div);
-        Some(FilteredWaveformBin {
-            all,
-            low,
-            mid,
-            high,
-        })
+        Some(bands.map(|band| band.finish(rms_div)))
     }
 }
 
@@ -482,7 +454,7 @@ impl WaveformFilter {
         }
         for (filter_bank, sample) in self.filter_banks.iter_mut().zip(frame) {
             self.filtered_accumulator
-                .add_sample(&filter_bank.run(*sample));
+                .add_sample(filter_bank.run(*sample));
         }
         self.pending_samples_count += 1.0;
         next_bin
@@ -570,13 +542,7 @@ mod tests {
         };
         // An impulse, followed by 2 seconds of silence
         for sample in std::iter::once(1.0).chain(std::iter::repeat_n(0.0, 88_200)) {
-            let FilteredSample {
-                all,
-                low,
-                mid,
-                high,
-            } = filter_bank.run(sample);
-            for val in [all, low, mid, high] {
+            for val in filter_bank.run(sample).into_array() {
                 assert!(!val.is_subnormal());
                 assert!(!(val * val).is_subnormal());
             }
