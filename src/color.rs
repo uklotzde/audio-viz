@@ -85,6 +85,8 @@ impl Default for SpectralColorConfig {
 ///
 /// All colors have the same brightness, because the loudness is already visible
 /// as the height of the waveform.
+///
+/// Values with non-finite components (NaN or infinite) are treated as silence.
 #[must_use]
 pub fn blended_spectral_colors(
     vals: &[FilteredWaveformVal],
@@ -99,7 +101,19 @@ pub fn blended_spectral_colors(
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     let weighted_colors = vals
         .iter()
-        .map(|val| mix_bands(*val, &palette).map(|component| component * val.all))
+        .map(|val| {
+            let FilteredWaveformVal {
+                all,
+                low,
+                mid,
+                high,
+            } = *val;
+            // A single non-finite value would erase all adjacent colors.
+            if ![all, low, mid, high].into_iter().all(f32::is_finite) {
+                return [0.0; 3];
+            }
+            mix_bands(*val, &palette).map(|component| component * all)
+        })
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range
     #[expect(clippy::cast_precision_loss)]
@@ -286,6 +300,31 @@ mod tests {
             // Gradual transition from red to blue
             assert!(left.0 >= right.0 - 1e-3 && left.2 <= right.2 + 1e-3);
             assert!((left.0 - right.0).abs() < 0.3);
+        }
+    }
+
+    #[test]
+    fn non_finite_values_are_silence() {
+        let valid = val(0.5, 0.2, 0.1);
+        let with_center = |center| {
+            blended_spectral_colors(&[valid, center, valid], &SpectralColorConfig::DEFAULT)
+        };
+        let expected = with_center(FilteredWaveformVal::default());
+        assert!(expected.iter().all(Option::is_some));
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            for center in [
+                val(invalid, invalid, invalid),
+                val(invalid, 0.2, 0.1),
+                val(0.5, invalid, 0.1),
+                val(0.5, 0.2, invalid),
+                FilteredWaveformVal {
+                    all: invalid,
+                    ..valid
+                },
+            ] {
+                assert_eq!(with_center(center), expected, "{center:?}");
+                assert_eq!(color(center, &UNMODIFIED), None, "{center:?}");
+            }
         }
     }
 
