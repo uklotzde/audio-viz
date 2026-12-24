@@ -51,7 +51,7 @@ const MUSIC_MAX_FREQ_HZ: f32 = 16_000.0;
 ///   covers only 6.7 ms, but half a period of a 40 Hz tone takes 12.5 ms.
 /// - Short enough to separate the colors of successive notes, e.g. of a kick
 ///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
-const BLEND_SECS: f32 = 4.0 / 150.0;
+const BLEND_SECS: f64 = 4.0 / 150.0;
 
 /// The gain of each frequency band for mixing colors
 ///
@@ -181,7 +181,7 @@ impl SpectralColorConfig {
     pub const DEFAULT: Self = Self {
         palette: SpectralPalette::SOFT,
         gains: SpectralGains::MUSIC,
-        blend_radius: Self::blend_radius_for(WaveformFilterConfig::DEFAULT.bins_per_sec),
+        blend_radius: Self::blend_radius_for(WaveformFilterConfig::DEFAULT.bins_per_sec as f64),
         white_reduction: 0.8,
         brightness: 1.0,
     };
@@ -204,7 +204,7 @@ impl SpectralColorConfig {
     /// Blending is then only a matter of taste. Also returns 0 for invalid, i.e.
     /// negative or NaN values.
     #[must_use]
-    pub const fn blend_radius_for(vals_per_sec: f32) -> usize {
+    pub const fn blend_radius_for(vals_per_sec: f64) -> usize {
         // The cast saturates and converts NaN to 0.
         #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         {
@@ -358,6 +358,8 @@ fn srgb_from_linear(component: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::WaveformFilter;
+
     use super::*;
 
     const UNMODIFIED: SpectralColorConfig = SpectralColorConfig {
@@ -616,8 +618,8 @@ mod tests {
             (18.0, 0),
             (0.0, 0),
             (-150.0, 0),
-            (f32::NAN, 0),
-            (f32::INFINITY, usize::MAX),
+            (f64::NAN, 0),
+            (f64::INFINITY, usize::MAX),
         ] {
             assert_eq!(
                 SpectralColorConfig::blend_radius_for(vals_per_sec),
@@ -625,6 +627,11 @@ mod tests {
                 "{vals_per_sec}"
             );
         }
+        let filter = WaveformFilter::default();
+        assert_eq!(
+            SpectralColorConfig::blend_radius_for(filter.bins_per_sec()),
+            SpectralColorConfig::DEFAULT.blend_radius
+        );
     }
 
     #[test]
