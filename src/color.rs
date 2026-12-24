@@ -3,6 +3,8 @@
 
 //! Pleasant colors for displaying waveforms.
 
+use std::f32::consts::{FRAC_1_SQRT_2, SQRT_2};
+
 use super::{FilteredWaveformVal, ThreeBandFilterFreqConfig, WaveformFilterConfig};
 
 /// The color of each frequency band
@@ -110,11 +112,15 @@ impl SpectralGains {
         // -4.5 dB per octave corresponds to a power density of f^-1.5. The power
         // of a band is the integral of this density, except for a common factor.
         let power = |min_hz: f32, max_hz: f32| min_hz.sqrt().recip() - max_hz.sqrt().recip();
-        // The low and high bands cover at least one octave. Otherwise they would
-        // be empty for extreme crossover frequencies, although the slopes of the
+        // Each band covers at least one octave. Otherwise it would be (almost)
+        // empty for extreme crossover frequencies, although the slopes of the
         // filters always pass some energy.
         let low = power(MUSIC_MIN_FREQ_HZ.min(low_lp_hz / 2.0), low_lp_hz);
-        let mid = power(low_hp_hz, high_lp_hz);
+        let mid_center_hz = (low_hp_hz * high_lp_hz).sqrt();
+        let mid = power(
+            low_hp_hz.min(mid_center_hz * FRAC_1_SQRT_2),
+            high_lp_hz.max(mid_center_hz * SQRT_2),
+        );
         let high_max_hz = MUSIC_MAX_FREQ_HZ
             .max(high_hp_hz * 2.0)
             .min(sample_rate_hz / 2.0);
@@ -482,7 +488,12 @@ mod tests {
         let SpectralGains { low, mid, high } = gains(300.0, 4000.0);
         assert_near(Some((low, mid, high)), (1.0, 1.725, 3.974));
         // Extreme, but valid frequencies
-        for (low_mid_hz, mid_high_hz) in [(20.0, 21.0), (20.0, 20_000.0), (19_999.0, 20_000.0)] {
+        for (low_mid_hz, mid_high_hz) in [
+            (20.0, 21.0),
+            (20.0, 20_000.0),
+            (500.0, 500.0f32.next_up()),
+            (19_999.0, 20_000.0),
+        ] {
             let SpectralGains { low, mid, high } = gains(low_mid_hz, mid_high_hz);
             for gain in [low, mid, high] {
                 assert!(gain.is_finite() && gain > 0.0, "{gain}");
