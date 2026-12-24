@@ -3,7 +3,7 @@
 
 //! Pleasant colors for displaying waveforms.
 
-use super::FilteredWaveformVal;
+use super::{FilteredWaveformVal, ThreeBandFilterFreqConfig};
 
 /// The color of each frequency band
 ///
@@ -37,6 +37,12 @@ impl Default for SpectralPalette {
     }
 }
 
+/// Assumed frequency range of music
+///
+/// See also: [`SpectralGains::for_crossovers()`]
+const MUSIC_MIN_FREQ_HZ: f32 = 30.0;
+const MUSIC_MAX_FREQ_HZ: f32 = 16_000.0;
+
 /// The gain of each frequency band for mixing colors
 ///
 /// Linear factors that are applied to the values of each band. Only the ratios
@@ -57,6 +63,50 @@ impl SpectralGains {
         high: 1.0,
     };
 
+    /// Compensate for the lower level of high frequencies in music
+    ///
+    /// Rounded result of [`Self::for_crossovers()`] for the default crossover
+    /// frequencies. The same assumptions and limitations apply.
+    pub const MUSIC: Self = Self {
+        low: 1.0,
+        mid: 1.5,
+        high: 3.0,
+    };
+
+    /// Calculate gains for music from custom crossover frequencies
+    ///
+    /// Balances the energy values of all bands for an average spectrum with a
+    /// power density that decreases by 4.5 dB per octave between 30 Hz and
+    /// 16 kHz. The spectra of individual tracks differ.
+    ///
+    /// - Peak values need a lower gain for the high band than energy values.
+    /// - The gains are not suitable for [`InputWeighting::A`](crate::InputWeighting::A),
+    ///   which already attenuates the bass.
+    ///
+    /// The frequencies must be valid, see [`ThreeBandFilterFreqConfig`].
+    #[must_use]
+    pub fn for_crossovers(filter_freqs: &ThreeBandFilterFreqConfig) -> Self {
+        let ThreeBandFilterFreqConfig {
+            low_lp_hz,
+            low_hp_hz,
+            high_lp_hz,
+            high_hp_hz,
+        } = *filter_freqs;
+        // -4.5 dB per octave corresponds to a power density of f^-1.5. The power
+        // of a band is the integral of this density, except for a common factor.
+        let power = |min_hz: f32, max_hz: f32| min_hz.sqrt().recip() - max_hz.sqrt().recip();
+        // The low and high bands cover at least one octave. Otherwise they would
+        // be empty for extreme crossover frequencies.
+        let low = power(MUSIC_MIN_FREQ_HZ.min(low_lp_hz / 2.0), low_lp_hz);
+        let mid = power(low_hp_hz, high_lp_hz);
+        let high = power(high_hp_hz, MUSIC_MAX_FREQ_HZ.max(high_hp_hz * 2.0));
+        Self {
+            low: 1.0,
+            mid: (low / mid).sqrt(),
+            high: (low / high).sqrt(),
+        }
+    }
+
     /// Scale the strongest gain to 1.
     ///
     /// Prevents that applying the gains to huge values overflows.
@@ -76,7 +126,7 @@ impl SpectralGains {
 
 impl Default for SpectralGains {
     fn default() -> Self {
-        Self::UNITY
+        Self::MUSIC
     }
 }
 
@@ -87,8 +137,10 @@ pub struct SpectralColorConfig {
     /// The gain of each frequency band
     ///
     /// The level of music usually decreases towards higher frequencies, i.e.
-    /// the color of the low band dominates. Compensate for this by amplifying
-    /// the mid and high bands, e.g. by 1.5 and 3.
+    /// the color of the low band would dominate. The default gains
+    /// ([`SpectralGains::MUSIC`]) compensate for this. Use
+    /// [`SpectralGains::for_crossovers()`] for custom crossover frequencies or
+    /// [`SpectralGains::UNITY`] for disabling the compensation.
     ///
     /// Only affects the colors, in contrast to
     /// [`InputWeighting`](crate::InputWeighting) that also affects the height
@@ -135,7 +187,7 @@ pub struct SpectralColorConfig {
 impl SpectralColorConfig {
     pub const DEFAULT: Self = Self {
         palette: SpectralPalette::SOFT,
-        gains: SpectralGains::UNITY,
+        gains: SpectralGains::MUSIC,
         // About 27 ms on each side for 150 bins per second, see above.
         blend_radius: 4,
         white_reduction: 0.8,
@@ -360,7 +412,44 @@ mod tests {
             Some((low, mid, high))
         };
         assert_near(weights(SpectralGains::UNITY), (0.775, 0.194, 0.031));
-        assert_near(weights(gains(1.0, 1.5, 3.0).gains), (0.520, 0.293, 0.187));
+        assert_near(weights(SpectralGains::MUSIC), (0.520, 0.293, 0.187));
+    }
+
+    #[test]
+    fn default_gains_match_default_crossovers() {
+        let SpectralGains { low, mid, high } =
+            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig::DEFAULT);
+        for (calculated, rounded) in [
+            (low, SpectralGains::MUSIC.low),
+            (mid, SpectralGains::MUSIC.mid),
+            (high, SpectralGains::MUSIC.high),
+        ] {
+            assert!(
+                (calculated / rounded - 1.0).abs() < 0.1,
+                "{calculated} <> {rounded}"
+            );
+        }
+    }
+
+    #[test]
+    fn gains_for_custom_crossovers() {
+        let gains = |low_mid_hz, mid_high_hz| {
+            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig {
+                low_lp_hz: low_mid_hz,
+                low_hp_hz: low_mid_hz,
+                high_lp_hz: mid_high_hz,
+                high_hp_hz: mid_high_hz,
+            })
+        };
+        let SpectralGains { low, mid, high } = gains(300.0, 4000.0);
+        assert_near(Some((low, mid, high)), (1.0, 1.725, 3.974));
+        // Extreme, but valid frequencies
+        for (low_mid_hz, mid_high_hz) in [(20.0, 21.0), (20.0, 20_000.0), (19_999.0, 20_000.0)] {
+            let SpectralGains { low, mid, high } = gains(low_mid_hz, mid_high_hz);
+            for gain in [low, mid, high] {
+                assert!(gain.is_finite() && gain > 0.0, "{gain}");
+            }
+        }
     }
 
     #[test]

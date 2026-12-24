@@ -21,8 +21,8 @@ Tooling for colorful audio waveform visualization.
   - Spectral flatness
   - Spectral RGB color
 - The colors of adjacent _bins_ could be blended smoothly, using a custom palette.
-- Optional gains for each frequency band prevent that the bass dominates the colors, without
-  affecting the height of the waveform.
+- Gains for each frequency band prevent that the bass dominates the colors, without affecting the
+  height of the waveform. They could be customized or calculated from the crossover frequencies.
 - Consecutive _bins_ could be merged for a fixed-width overview of a track.
 - The _bins_ of a track could be normalized according to the loudest one.
 - Each _bin_ could be packed into only 64 bits for storage. Values that exceed 1 are clamped, i.e.
@@ -32,8 +32,7 @@ Tooling for colorful audio waveform visualization.
 
 ```rust
 use audio_viz::{
-    SpectralColorConfig, SpectralGains, WaveformFilter, WaveformFilterConfig,
-    blended_spectral_colors, downsample_bins, normalize_bins,
+    WaveformFilter, WaveformFilterConfig, blended_spectral_colors, downsample_bins, normalize_bins,
 };
 
 let mut filter = WaveformFilter::new(WaveformFilterConfig {
@@ -53,16 +52,7 @@ bins.extend(filter.finish());
 let mut overview = downsample_bins(&bins, 100);
 normalize_bins(&mut overview);
 let energy = overview.iter().map(|bin| bin.energy()).collect::<Vec<_>>();
-let color_config = SpectralColorConfig {
-    // Compensate for the lower level of high frequencies in music.
-    gains: SpectralGains {
-        low: 1.0,
-        mid: 1.5,
-        high: 3.0,
-    },
-    ..Default::default()
-};
-let colors = blended_spectral_colors(&energy, &color_config);
+let colors = blended_spectral_colors(&energy, &Default::default());
 assert_eq!(100, colors.len());
 ```
 
