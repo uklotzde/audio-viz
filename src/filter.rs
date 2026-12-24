@@ -5,7 +5,7 @@ use std::fmt;
 
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
-use super::{FilteredWaveformBin, WaveformBin, WaveformVal};
+use super::{FilteredWaveformBin, WaveformBin};
 
 // Only needed for default initialization.
 const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
@@ -264,8 +264,8 @@ impl WaveformBinAccumulator {
         let energy = ((rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation)]
         WaveformBin {
-            peak: WaveformVal::from_f32(peak.min(1.0) as f32),
-            energy: WaveformVal::from_f32(energy as f32),
+            peak: peak.min(1.0) as f32,
+            energy: energy as f32,
         }
     }
 }
@@ -458,6 +458,14 @@ mod tests {
         bins
     }
 
+    /// 1 second of a full-scale sine wave with the default sample rate
+    fn sine(freq_hz: f32) -> impl Iterator<Item = f32> {
+        (0..44_100u16).map(move |index| {
+            let secs = f32::from(index) / DEFAULT_SAMPLE_RATE_HZ;
+            (std::f32::consts::TAU * freq_hz * secs).sin()
+        })
+    }
+
     fn new_err(config: WaveformFilterConfig) -> WaveformFilterConfigError {
         WaveformFilter::new(config).expect_err("invalid config")
     }
@@ -470,10 +478,10 @@ mod tests {
             assert!(bins.len() > 1);
             for bin in bins {
                 for val in [bin.peak(), bin.energy()] {
-                    assert!(val.all.is_zero());
-                    assert!(val.low.is_zero());
-                    assert!(val.mid.is_zero());
-                    assert!(val.high.is_zero());
+                    assert_eq!(val.all, 0.0);
+                    assert_eq!(val.low, 0.0);
+                    assert_eq!(val.mid, 0.0);
+                    assert_eq!(val.high, 0.0);
                 }
             }
         }
@@ -516,9 +524,27 @@ mod tests {
     fn extreme_samples_are_clamped() {
         let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(1000);
         for bin in collect_bins(WaveformFilter::default(), samples) {
-            assert_eq!(bin.all.peak, WaveformVal(u8::MAX));
-            assert_eq!(bin.all.energy, WaveformVal(u8::MAX));
+            assert_eq!(bin.all.peak, 1.0);
+            assert_eq!(bin.all.energy, 1.0);
         }
+    }
+
+    #[test]
+    fn quiet_signals_keep_their_color() {
+        let colors = |gain: f32| {
+            let samples = sine(60.0)
+                .zip(sine(600.0))
+                .zip(sine(6000.0))
+                .map(|((low, mid), high)| gain * (0.5 * low + 0.3 * mid + 0.1 * high));
+            let bins = collect_bins(WaveformFilter::default(), samples);
+            bins[bins.len() / 2].peak().spectral_rgb_color()
+        };
+        let loud = colors(1.0);
+        // -80 dB
+        let quiet = colors(0.0001);
+        assert!((loud.0 - quiet.0).abs() < 1e-3);
+        assert!((loud.1 - quiet.1).abs() < 1e-3);
+        assert!((loud.2 - quiet.2).abs() < 1e-3);
     }
 
     #[test]
@@ -649,7 +675,7 @@ mod tests {
         // The low pass filter must settle to unity gain for a constant signal.
         let bins = collect_bins(filter, std::iter::repeat_n(0.25, 192_000));
         let bin = bins.last().unwrap();
-        assert!(bin.low.peak.0.abs_diff(bin.all.peak.0) <= 1);
-        assert!(bin.low.energy.0.abs_diff(bin.all.energy.0) <= 1);
+        assert!((bin.low.peak - bin.all.peak).abs() < 0.004);
+        assert!((bin.low.energy - bin.all.energy).abs() < 0.004);
     }
 }

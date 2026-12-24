@@ -10,4 +10,7 @@ pub use filter::{
 };
 
 mod waveform;
-pub use waveform::{FilteredWaveformBin, FilteredWaveformVal, WaveformBin, WaveformVal};
+pub use waveform::{
+    FilteredWaveformBin, FilteredWaveformVal, PackedFilteredWaveformBin, PackedWaveformBin,
+    WaveformBin, WaveformVal,
+};

@@ -13,11 +13,12 @@ Tooling for colorful audio waveform visualization.
 
 - Analyzes streams of audio samples, divided into windows.
 - The results of filtered peak and energy values are stored in one _bin_ per window.
-- Each _bin_ only consumes 64 bits for calculating
+- Each _bin_ is sufficient for calculating
   - Peak
   - Energy
   - Spectral flatness
   - Spectral RGB color
+- Each _bin_ could be packed into only 64 bits for storage.
 
 ## License
 
