@@ -147,11 +147,14 @@ fn new_biquad(
 /// with filter coefficients nor the squared output values become subnormal.
 const MIN_FILTER_STATE: f64 = 1e-30;
 
-const fn flush_to_zero(state: f64) -> f64 {
-    if state.abs() < MIN_FILTER_STATE {
-        0.0
-    } else {
-        state
+/// Flush both states at once.
+///
+/// The states of slow filters almost cancel out each other. Flushing only one
+/// of them would excite the filter again and it never settles.
+const fn flush_to_zero(filter: &mut DirectForm2Transposed<f64>) {
+    if filter.s1.abs() < MIN_FILTER_STATE && filter.s2.abs() < MIN_FILTER_STATE {
+        filter.s1 = 0.0;
+        filter.s2 = 0.0;
     }
 }
 
@@ -163,8 +166,7 @@ const fn flush_to_zero(state: f64) -> f64 {
 fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
     filters.iter_mut().fold(sample, |sample, filter| {
         let output = filter.run(sample);
-        filter.s1 = flush_to_zero(filter.s1);
-        filter.s2 = flush_to_zero(filter.s2);
+        flush_to_zero(filter);
         output
     })
 }
@@ -525,6 +527,25 @@ mod tests {
         }
         for state in states(&filter_bank) {
             assert_eq!(state, 0.0);
+        }
+    }
+
+    #[test]
+    fn slow_filters_settle_to_zero() {
+        for impulse in [1.0, 0.3, -0.7] {
+            let filter = WaveformFilter::new(WaveformFilterConfig {
+                filter_freqs: ThreeBandFilterFreqConfig {
+                    low_lp_hz: 20.0,
+                    low_hp_hz: 20.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+            .unwrap();
+            // Followed by 3 seconds of silence
+            let samples = std::iter::once(impulse).chain(std::iter::repeat_n(0.0, 132_300));
+            let bins = collect_bins(filter, samples);
+            assert_eq!(bins.last(), Some(&FilteredWaveformBin::default()));
         }
     }
 
