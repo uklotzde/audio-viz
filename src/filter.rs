@@ -147,6 +147,13 @@ fn new_biquad(
     DirectForm2Transposed::new(coefficients)
 }
 
+/// The maximum absolute value of input samples, i.e. about +12 dBFS
+///
+/// Leaves enough headroom for loud tracks. Greater values are most likely
+/// caused by corrupt data. A single one of them would otherwise dwarf the
+/// remaining track when normalizing it.
+const MAX_SAMPLE_LEVEL: f32 = 4.0;
+
 /// Filter states with a lower magnitude are flushed to zero.
 ///
 /// Far below any audible level, but large enough that neither the products
@@ -222,7 +229,11 @@ impl ThreeBandFilterBank {
     fn run(&mut self, sample: f32) -> Bands<f64> {
         // A single non-finite sample would permanently corrupt the state of
         // the recursive filters. Replace it with silence.
-        let sample = if sample.is_finite() { sample } else { 0.0 };
+        let sample = if sample.is_finite() {
+            sample.clamp(-MAX_SAMPLE_LEVEL, MAX_SAMPLE_LEVEL)
+        } else {
+            0.0
+        };
         let Self {
             input,
             low_lp,
@@ -261,12 +272,12 @@ impl WaveformBinAccumulator {
         // RMS. This is a good enough approximation of our expected input
         // signal and we scale the RMS accordingly.
         let energy = (rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2;
-        // Values are not limited to 1, but must remain finite as `f32`.
-        let max = f64::from(f32::MAX);
+        // Values might exceed 1, but remain finite as `f32`, because the level
+        // of the input samples is limited.
         #[expect(clippy::cast_possible_truncation)]
         WaveformBin {
-            peak: peak.min(max) as f32,
-            energy: energy.min(max) as f32,
+            peak: peak as f32,
+            energy: energy as f32,
         }
     }
 }
@@ -285,7 +296,9 @@ impl FilteredWaveformBinAccumulator {
         }
     }
 
-    fn finish(self) -> Option<FilteredWaveformBin> {
+    /// Missing samples are considered as silence.
+    fn finish(self, missing_sample_count: f64) -> Option<FilteredWaveformBin> {
+        debug_assert!(missing_sample_count >= 0.0);
         let Self {
             sample_count,
             bands,
@@ -294,7 +307,7 @@ impl FilteredWaveformBinAccumulator {
             return None;
         }
         #[expect(clippy::cast_precision_loss)]
-        let rms_div = sample_count as f64;
+        let rms_div = sample_count as f64 + missing_sample_count;
         Some(bands.map(|band| band.finish(rms_div)))
     }
 }
@@ -445,12 +458,14 @@ impl WaveformFilter {
     /// All frames should contain the same number of channels. An empty frame
     /// is treated as mono silence.
     ///
-    /// Non-finite samples (NaN or infinite) are treated as silence.
+    /// Non-finite samples (NaN or infinite) are treated as silence. All other
+    /// samples are limited to the range `-4..=4` (about +12 dBFS), because
+    /// greater values are most likely caused by corrupt data.
     pub fn add_frame(&mut self, frame: &[f32]) -> Option<FilteredWaveformBin> {
         let frame = if frame.is_empty() { &[0.0] } else { frame };
         let next_bin = if self.pending_samples_count >= self.samples_per_bin {
             self.pending_samples_count -= self.samples_per_bin;
-            std::mem::take(&mut self.filtered_accumulator).finish()
+            std::mem::take(&mut self.filtered_accumulator).finish(0.0)
         } else {
             None
         };
@@ -467,16 +482,24 @@ impl WaveformFilter {
 
     /// Finish the last bin
     ///
-    /// The last bin might cover fewer samples than all preceding bins.
+    /// The last bin might cover fewer samples than all preceding bins. The
+    /// missing samples are considered as silence. Otherwise very few samples
+    /// could result in the loudest bin of the whole track.
     #[must_use]
     pub fn finish(self) -> Option<FilteredWaveformBin> {
-        self.filtered_accumulator.finish()
+        let missing_frame_count = (self.samples_per_bin - self.pending_samples_count)
+            .ceil()
+            .max(0.0);
+        #[expect(clippy::cast_precision_loss)]
+        let channel_count = self.filter_banks.len() as f64;
+        self.filtered_accumulator
+            .finish(missing_frame_count * channel_count)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::FilteredWaveformVal;
+    use crate::{FilteredWaveformVal, normalize_bins};
 
     use super::*;
 
@@ -580,11 +603,12 @@ mod tests {
     }
 
     #[test]
-    fn extreme_samples_result_in_finite_values() {
-        let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(1000);
+    fn extreme_samples_are_limited() {
+        // 3 complete bins
+        let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(882);
         for bin in collect_bins(WaveformFilter::default(), samples) {
-            assert_eq!(bin.all.peak, f32::MAX);
-            assert_eq!(bin.all.energy, f32::MAX);
+            assert_eq!(bin.all.peak, MAX_SAMPLE_LEVEL);
+            assert!((bin.all.energy - MAX_SAMPLE_LEVEL * std::f32::consts::SQRT_2).abs() < 1e-6);
             for WaveformBin { peak, energy } in bin.into_array() {
                 assert!(peak.is_finite());
                 assert!(energy.is_finite());
@@ -593,9 +617,24 @@ mod tests {
     }
 
     #[test]
+    fn corrupt_sample_does_not_conceal_the_track() {
+        for corrupt in [1e10, -1e10, f32::MAX] {
+            let mut samples = sine(750.0).collect::<Vec<_>>();
+            samples[22_050] = corrupt;
+            let mut bins = collect_bins(WaveformFilter::default(), samples);
+            normalize_bins(&mut bins);
+            for bin in bins {
+                assert!(bin.all.peak > 0.2, "{}", bin.all.peak);
+                assert!(bin.all.energy > 0.9, "{}", bin.all.energy);
+            }
+        }
+    }
+
+    #[test]
     fn loud_signals_are_not_clamped() {
         // The RMS of a square wave equals its peak.
-        let samples = [1.5, -1.5].into_iter().cycle().take(1000);
+        // 3 complete bins
+        let samples = [1.5, -1.5].into_iter().cycle().take(882);
         for bin in collect_bins(WaveformFilter::default(), samples) {
             assert_eq!(bin.all.peak, 1.5);
             assert!((bin.all.energy - 1.5 * std::f32::consts::SQRT_2).abs() < 1e-6);
@@ -734,8 +773,38 @@ mod tests {
         assert_eq!(bins(1).len(), 1);
         assert_eq!(bins(294).len(), 1);
         assert_eq!(bins(295).len(), 2);
-        // Not affected by the missing samples
-        assert_eq!(bins(295)[1].all, bins(295)[0].all);
+        // The missing samples are silence.
+        let [first, last] = bins(295)[..] else {
+            unreachable!()
+        };
+        assert_eq!(last.all.peak, first.all.peak);
+        let expected = first.all.energy / 294f32.sqrt();
+        assert!((last.all.energy - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn last_bin_equals_padding_with_silence() {
+        // Both integer and fractional numbers of samples per bin
+        for bins_per_sec in [150.0, 170.0] {
+            let bins = |num_samples, num_padding| {
+                let filter = WaveformFilter::new(WaveformFilterConfig {
+                    bins_per_sec,
+                    ..Default::default()
+                })
+                .unwrap();
+                let frames = std::iter::repeat_n([0.5, -0.3], num_samples)
+                    .chain(std::iter::repeat_n([0.0; 2], num_padding));
+                collect_frame_bins(filter, frames)
+            };
+            for num_samples in (1..300).chain(500..530) {
+                let actual = bins(num_samples, 0);
+                let index = actual.len() - 1;
+                // Followed by at least one more bin
+                let expected = bins(num_samples, 600)[index];
+                // The other bands are still ringing.
+                assert_eq!(actual[index].all, expected.all, "{num_samples}");
+            }
+        }
     }
 
     #[test]

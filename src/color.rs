@@ -100,8 +100,10 @@ pub fn blended_spectral_colors(
     } = config;
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     // Explicit SIMD is not needed here and for blending below: The input has only
-    // one value per displayed column. Even 9000 values take less than 1 ms with
+    // one value per displayed column. Even 9000 values take only about 1 ms with
     // the default radius, more than half of it for everything except blending.
+    //
+    // Uses `f64`, because the weighted sum of huge values would overflow `f32`.
     let weighted_colors = vals
         .iter()
         .map(|val| {
@@ -109,13 +111,13 @@ pub fn blended_spectral_colors(
             if !val.into_array().into_iter().all(f32::is_finite) {
                 return [0.0; 3];
             }
-            mix_bands(*val, &palette).map(|component| component * val.all)
+            mix_bands(*val, &palette).map(|component| f64::from(component) * f64::from(val.all))
         })
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range
     #[expect(clippy::cast_precision_loss)]
     let proximities = (0..vals.len().min(blend_radius.saturating_add(1)))
-        .map(|distance| 1.0 - distance as f32 / (*blend_radius as f32 + 1.0))
+        .map(|distance| 1.0 - distance as f64 / (*blend_radius as f64 + 1.0))
         .collect::<Vec<_>>();
     (0..vals.len())
         .map(|index| {
@@ -159,12 +161,13 @@ fn mix_bands(val: FilteredWaveformVal, palette: &[[f32; 3]; 3]) -> [f32; 3] {
 /// Reduce the white component and scale the strongest component to 1.
 ///
 /// Returns `None` for black.
-fn saturate(color: [f32; 3], white_reduction: f32) -> Option<[f32; 3]> {
-    let max = color.into_iter().fold(0.0, f32::max);
+fn saturate(color: [f64; 3], white_reduction: f32) -> Option<[f32; 3]> {
+    let max = color.into_iter().fold(0.0, f64::max);
     if max <= 0.0 {
         return None;
     }
-    let color = color.map(|component| component / max);
+    #[expect(clippy::cast_possible_truncation)]
+    let color = color.map(|component| (component / max) as f32);
     let white = white_reduction * color.into_iter().fold(1.0, f32::min);
     if white >= 1.0 {
         // Perfectly white
@@ -314,6 +317,32 @@ mod tests {
                 assert_eq!(color(center, &UNMODIFIED), None, "{center:?}");
             }
         }
+    }
+
+    #[test]
+    fn extreme_values_do_not_overflow() {
+        let extreme = FilteredWaveformVal {
+            all: f32::MAX,
+            ..val(f32::MAX, 0.0, 0.0)
+        };
+        let config = SpectralColorConfig {
+            blend_radius: 12,
+            ..UNMODIFIED
+        };
+        let SpectralPalette { low, mid: _, high } = SpectralPalette::SOFT;
+        for color in blended_spectral_colors(&[extreme; 30], &config) {
+            assert_near(color, low);
+        }
+        // Quiet values that are out of range are not affected.
+        let quiet = FilteredWaveformVal {
+            all: 1e-30,
+            ..val(0.0, 0.0, 1e-30)
+        };
+        let mut vals = vec![extreme; 20];
+        vals.extend([quiet; 20]);
+        let colors = blended_spectral_colors(&vals, &config);
+        assert_near(colors[0], low);
+        assert_near(colors[39], high);
     }
 
     #[test]
