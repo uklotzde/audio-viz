@@ -169,15 +169,16 @@ fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
     })
 }
 
-// 3-band crossover using 4th-order Linkwitz-Riley (LR4) LP/HP filters (2 cascaded 2nd-order Butterworth)
-// and two 2nd-order Butterworth LP/HP filters for the mid band.
+// 3-band crossover using 4th-order Linkwitz-Riley (LR4) LP/HP filters, i.e. 2
+// cascaded 2nd-order Butterworth filters each. The mid band is the result of
+// both a HP and a LP filter.
 //
 // Uses `f64`, because the precision of `f32` coefficients is insufficient for
 // cutoff frequencies that are very low compared to the sample rate.
 #[derive(Debug)]
 struct ThreeBandFilterBank {
     low_lp: [DirectForm2Transposed<f64>; 2],
-    mid_bp: [DirectForm2Transposed<f64>; 2],
+    mid_bp: [DirectForm2Transposed<f64>; 4],
     high_hp: [DirectForm2Transposed<f64>; 2],
 }
 
@@ -196,7 +197,7 @@ impl ThreeBandFilterBank {
         let high_hp = new_biquad(biquad::Type::HighPass, sample_rate_hz, high_hp_hz);
         Self {
             low_lp: [low_lp, low_lp],
-            mid_bp: [low_hp, high_lp],
+            mid_bp: [low_hp, low_hp, high_lp, high_lp],
             high_hp: [high_hp, high_hp],
         }
     }
@@ -444,6 +445,8 @@ impl WaveformFilter {
 
 #[cfg(test)]
 mod tests {
+    use crate::FilteredWaveformVal;
+
     use super::*;
 
     fn collect_bins(
@@ -497,7 +500,12 @@ mod tests {
                 mid_bp,
                 high_hp,
             } = filter_bank;
-            [low_lp, mid_bp, high_hp].map(|filters| filters.map(|filter| [filter.s1, filter.s2]))
+            low_lp
+                .iter()
+                .chain(mid_bp)
+                .chain(high_hp)
+                .flat_map(|filter| [filter.s1, filter.s2])
+                .collect::<Vec<_>>()
         };
         // An impulse, followed by 2 seconds of silence
         for sample in std::iter::once(1.0).chain(std::iter::repeat_n(0.0, 88_200)) {
@@ -511,12 +519,12 @@ mod tests {
                 assert!(!val.is_subnormal());
                 assert!(!(val * val).is_subnormal());
             }
-            for state in states(&filter_bank).as_flattened().as_flattened() {
+            for state in states(&filter_bank) {
                 assert!(!state.is_subnormal());
             }
         }
-        for state in states(&filter_bank).as_flattened().as_flattened() {
-            assert_eq!(*state, 0.0);
+        for state in states(&filter_bank) {
+            assert_eq!(state, 0.0);
         }
     }
 
@@ -545,6 +553,49 @@ mod tests {
         assert!((loud.0 - quiet.0).abs() < 1e-3);
         assert!((loud.1 - quiet.1).abs() < 1e-3);
         assert!((loud.2 - quiet.2).abs() < 1e-3);
+    }
+
+    /// The peak values of all bands for a full-scale sine wave
+    fn sine_peak(filter_freqs: ThreeBandFilterFreqConfig, freq_hz: f32) -> FilteredWaveformVal {
+        let filter = WaveformFilter::new(WaveformFilterConfig {
+            filter_freqs,
+            // Each bin must cover at least half a period.
+            bins_per_sec: 10.0,
+            ..Default::default()
+        })
+        .unwrap();
+        let bins = collect_bins(filter, sine(freq_hz));
+        bins[bins.len() / 2].peak()
+    }
+
+    #[test]
+    fn slopes_of_adjacent_bands_are_symmetric() {
+        const LOW_MID_HZ: f32 = 200.0;
+        const MID_HIGH_HZ: f32 = 2000.0;
+        let peak = |freq_hz| {
+            sine_peak(
+                ThreeBandFilterFreqConfig {
+                    low_lp_hz: LOW_MID_HZ,
+                    low_hp_hz: LOW_MID_HZ,
+                    high_lp_hz: MID_HIGH_HZ,
+                    high_hp_hz: MID_HIGH_HZ,
+                },
+                freq_hz,
+            )
+        };
+        let assert_near = |actual: f32, expected: f32| {
+            assert!((actual - expected).abs() < 0.01, "{actual} <> {expected}");
+        };
+        // -6 dB at the crossover frequencies
+        assert_near(peak(LOW_MID_HZ).low, 0.5);
+        assert_near(peak(LOW_MID_HZ).mid, 0.5);
+        assert_near(peak(MID_HIGH_HZ).mid, 0.5);
+        assert_near(peak(MID_HIGH_HZ).high, 0.5);
+        // 4th order: 1 / (1 + 2^4) at a distance of one octave
+        assert_near(peak(LOW_MID_HZ / 2.0).mid, 1.0 / 17.0);
+        assert_near(peak(LOW_MID_HZ * 2.0).low, 1.0 / 17.0);
+        assert_near(peak(MID_HIGH_HZ / 2.0).high, 1.0 / 17.0);
+        assert_near(peak(MID_HIGH_HZ * 2.0).mid, 1.0 / 17.0);
     }
 
     #[test]
