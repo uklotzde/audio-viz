@@ -177,7 +177,7 @@ fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
 //
 // Uses `f64`, because the precision of `f32` coefficients is insufficient for
 // cutoff frequencies that are very low compared to the sample rate.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ThreeBandFilterBank {
     input: Vec<DirectForm2Transposed<f64>>,
     low_lp: [DirectForm2Transposed<f64>; 2],
@@ -364,7 +364,10 @@ pub struct WaveformFilter {
     sample_rate_hz: f32,
     pending_samples_count: f64,
     samples_per_bin: f64,
-    filter_bank: ThreeBandFilterBank,
+    /// Initial state for each channel
+    initial_filter_bank: ThreeBandFilterBank,
+    /// One for each channel, added on demand
+    filter_banks: Vec<ThreeBandFilterBank>,
     filtered_accumulator: FilteredWaveformBinAccumulator,
 }
 
@@ -398,12 +401,17 @@ impl WaveformFilter {
             sample_rate_hz,
             pending_samples_count: 0.0,
             samples_per_bin,
-            filter_bank: ThreeBandFilterBank::new(sample_rate_hz, input_weighting, &filter_freqs),
+            initial_filter_bank: ThreeBandFilterBank::new(
+                sample_rate_hz,
+                input_weighting,
+                &filter_freqs,
+            ),
+            filter_banks: Vec::with_capacity(2),
             filtered_accumulator: Default::default(),
         })
     }
 
-    /// Effective, average number of samples per bin
+    /// Effective, average number of samples per bin and channel
     ///
     /// Not necessarily an integer. The number of samples in individual bins
     /// may vary accordingly.
@@ -424,24 +432,46 @@ impl WaveformFilter {
         std::mem::take(&mut self.filtered_accumulator).finish()
     }
 
-    /// Add the next sample
+    /// Add the next sample of a mono signal
+    ///
+    /// See also: [`Self::add_frame()`]
+    pub fn add_sample(&mut self, sample: f32) -> Option<FilteredWaveformBin> {
+        self.add_frame(&[sample])
+    }
+
+    /// Add the next frame, i.e. one sample for each channel
     ///
     /// Returns the preceding bin if it has been completed.
     ///
+    /// All channels are analyzed separately. Each bin contains the maximum
+    /// peak and the average energy of all channels. In contrast to a mono
+    /// downmix, channels with opposite phases do not cancel out each other.
+    ///
+    /// All frames should contain the same number of channels. An empty frame
+    /// is treated as mono silence.
+    ///
     /// Non-finite samples (NaN or infinite) are treated as silence.
-    pub fn add_sample(&mut self, sample: f32) -> Option<FilteredWaveformBin> {
+    pub fn add_frame(&mut self, frame: &[f32]) -> Option<FilteredWaveformBin> {
+        let frame = if frame.is_empty() { &[0.0] } else { frame };
         let next_bin = if self.pending_samples_count >= self.samples_per_bin {
             self.pending_samples_count -= self.samples_per_bin;
             self.finish_bin()
         } else {
             None
         };
-        self.filtered_accumulator
-            .add_sample(&mut self.filter_bank, sample);
+        while self.filter_banks.len() < frame.len() {
+            self.filter_banks.push(self.initial_filter_bank.clone());
+        }
+        for (filter_bank, sample) in self.filter_banks.iter_mut().zip(frame) {
+            self.filtered_accumulator.add_sample(filter_bank, *sample);
+        }
         self.pending_samples_count += 1.0;
         next_bin
     }
 
+    /// Finish the last bin
+    ///
+    /// The last bin might cover fewer samples than all preceding bins.
     #[must_use]
     pub fn finish(mut self) -> Option<FilteredWaveformBin> {
         self.finish_bin()
@@ -612,6 +642,59 @@ mod tests {
         assert!(peak.low < 0.02, "{}", peak.low);
         assert!(peak.mid > 0.4, "{}", peak.mid);
         assert!(peak.all < 0.55, "{}", peak.all);
+    }
+
+    fn collect_stereo_bins(frames: impl IntoIterator<Item = [f32; 2]>) -> Vec<FilteredWaveformBin> {
+        let mut filter = WaveformFilter::default();
+        let mut bins: Vec<_> = frames
+            .into_iter()
+            .filter_map(|frame| filter.add_frame(&frame))
+            .collect();
+        bins.extend(filter.finish());
+        bins
+    }
+
+    #[test]
+    fn identical_channels_equal_mono() {
+        let mono = collect_bins(WaveformFilter::default(), sine(100.0));
+        let stereo = collect_stereo_bins(sine(100.0).map(|sample| [sample; 2]));
+        assert_eq!(mono.len(), stereo.len());
+        for (mono, stereo) in mono.iter().zip(&stereo) {
+            assert_eq!(mono.peak(), stereo.peak());
+            assert!((mono.all.energy - stereo.all.energy).abs() < 1e-6);
+            assert!((mono.low.energy - stereo.low.energy).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn opposite_phases_do_not_cancel_out() {
+        let mono = collect_bins(WaveformFilter::default(), sine(100.0));
+        let stereo = collect_stereo_bins(sine(100.0).map(|sample| [sample, -sample]));
+        for (mono, stereo) in mono.iter().zip(&stereo) {
+            assert_eq!(mono.peak(), stereo.peak());
+        }
+    }
+
+    #[test]
+    fn single_channel_has_half_the_power() {
+        // The energy of a full-scale signal would be clamped.
+        let samples = || sine(100.0).map(|sample| 0.5 * sample);
+        let mono = collect_bins(WaveformFilter::default(), samples());
+        let stereo = collect_stereo_bins(samples().map(|sample| [sample, 0.0]));
+        for (mono, stereo) in mono.iter().zip(&stereo) {
+            assert_eq!(mono.peak(), stereo.peak());
+            let expected = mono.all.energy * std::f32::consts::FRAC_1_SQRT_2;
+            assert!((stereo.all.energy - expected).abs() < 1e-6);
+        }
+    }
+
+    #[test]
+    fn empty_frames_are_silence() {
+        let mut filter = WaveformFilter::default();
+        let bins = (0..=294)
+            .filter_map(|_| filter.add_frame(&[]))
+            .collect::<Vec<_>>();
+        assert_eq!(bins, [FilteredWaveformBin::default()]);
     }
 
     #[test]
