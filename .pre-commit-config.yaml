@@ -31,12 +31,12 @@ repos:
         stages:
           - commit-msg
   - repo: https://github.com/DavidAnson/markdownlint-cli2
-    rev: v0.23.3
+    rev: v0.25.0
     hooks:
       - id: markdownlint-cli2
         exclude: ^LICENSE\.md$
   - repo: https://github.com/shellcheck-py/shellcheck-py
-    rev: v0.11.0.1-1
+    rev: v0.12.0.1
     hooks:
       - id: shellcheck
   - repo: https://github.com/codespell-project/codespell
@@ -45,7 +45,7 @@ repos:
       - id: codespell
         args: [--ignore-words=.codespellignore]
   - repo: https://github.com/sirosen/check-jsonschema
-    rev: 0.38.2
+    rev: 0.40.0
     hooks:
       - id: check-github-actions
       - id: check-github-workflows
@@ -58,7 +58,7 @@ repos:
         args: [--locked, --workspace, --all-features, --all-targets, --, -D, warnings]
   # Format code with oxfmt for supported file types.
   - repo: https://github.com/oxc-project/mirrors-oxfmt
-    rev: v0.71.0
+    rev: v0.84.0
     hooks:
       - id: oxfmt
         types_or:
@@ -74,7 +74,7 @@ repos:
   #    - id: taplo-lint
   # Licensing: https://reuse.software
   - repo: https://github.com/fsfe/reuse-tool
-    rev: v6.2.0
+    rev: v6.3.0
     hooks:
       - id: reuse
   - repo: local
