@@ -3,7 +3,7 @@
 
 use std::f64::consts::{PI, TAU};
 
-use biquad::{Coefficients, DirectForm2Transposed};
+use biquad::Coefficients;
 
 /// Shaping of the input signal
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -49,24 +49,14 @@ impl InputWeighting {
         }
     }
 
-    /// Cascaded filter sections, empty if the signal is not affected
-    fn sections(self, sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
+    /// Cascaded filter sections for shaping the input signal
+    ///
+    /// Empty if the signal is not affected. The sample rate must have been
+    /// validated.
+    pub(crate) fn sections(self, sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
         match self {
             Self::Flat => vec![],
             Self::A => a_weighting(sample_rate_hz),
-        }
-    }
-
-    /// The factor by which the power of a frequency in Hz is changed
-    ///
-    /// The sample rate must be valid.
-    pub(crate) fn power_response(self, sample_rate_hz: f64) -> impl Fn(f64) -> f64 {
-        let sections = self.sections(sample_rate_hz);
-        move |freq_hz| {
-            sections
-                .iter()
-                .map(|section| magnitude(section, freq_hz / sample_rate_hz).powi(2))
-                .product()
         }
     }
 }
@@ -79,20 +69,6 @@ const POLE_4_HZ: f64 = 12_194.217;
 
 /// The gain is 0 dB at this frequency.
 const REFERENCE_HZ: f64 = 1000.0;
-
-/// Cascaded filters for shaping the input signal.
-///
-/// The sample rate must have been validated.
-pub(crate) fn new_weighting_filters(
-    weighting: InputWeighting,
-    sample_rate_hz: f64,
-) -> Vec<DirectForm2Transposed<f64>> {
-    weighting
-        .sections(sample_rate_hz)
-        .into_iter()
-        .map(DirectForm2Transposed::new)
-        .collect()
-}
 
 fn a_weighting(sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
     // Bilinear transform with pre-warping of each pole. The analog filter has
@@ -131,6 +107,16 @@ fn a_weighting(sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
     sections
 }
 
+/// The factor by which cascaded filter sections change the power of a frequency
+///
+/// The frequency is relative to the sample rate.
+pub(crate) fn power_response(sections: &[Coefficients<f64>], freq: f64) -> f64 {
+    sections
+        .iter()
+        .map(|section| magnitude(section, freq).powi(2))
+        .product()
+}
+
 /// Magnitude of the frequency response
 ///
 /// The frequency is relative to the sample rate.
@@ -148,7 +134,7 @@ mod tests {
     use super::*;
 
     fn gain_db(sample_rate_hz: f64, freq_hz: f64) -> f64 {
-        10.0 * InputWeighting::A.power_response(sample_rate_hz)(freq_hz).log10()
+        10.0 * power_response(&a_weighting(sample_rate_hz), freq_hz / sample_rate_hz).log10()
     }
 
     #[test]

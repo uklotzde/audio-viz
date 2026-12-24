@@ -5,9 +5,7 @@ use std::fmt;
 
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
-use super::{
-    Bands, FilteredWaveformBin, InputWeighting, WaveformBin, weighting::new_weighting_filters,
-};
+use super::{Bands, FilteredWaveformBin, InputWeighting, WaveformBin, weighting::power_response};
 
 // Only needed for default initialization.
 const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
@@ -128,16 +126,14 @@ impl fmt::Display for WaveformFilterConfigError {
 
 impl std::error::Error for WaveformFilterConfigError {}
 
-fn new_biquad(
+fn new_coefficients(
     filter_type: biquad::Type<f64>,
     sample_rate_hz: f32,
     cutoff_hz: f32,
-) -> DirectForm2Transposed<f64> {
+) -> Coefficients<f64> {
     let fs = Hertz::<f64>::from_hz(sample_rate_hz).expect("validated sample rate");
     let f0 = Hertz::<f64>::from_hz(cutoff_hz).expect("validated frequency");
-    let coefficients = Coefficients::from_params(filter_type, fs, f0, Q_BUTTERWORTH_F64)
-        .expect("validated params");
-    DirectForm2Transposed::new(coefficients)
+    Coefficients::from_params(filter_type, fs, f0, Q_BUTTERWORTH_F64).expect("validated params")
 }
 
 /// The maximum absolute value of input samples, i.e. about +12 dBFS
@@ -194,7 +190,15 @@ struct ThreeBandFilterBank {
     high_hp: [DirectForm2Transposed<f64>; 2],
 }
 
-impl ThreeBandFilterBank {
+/// The coefficients of all filters in a [`ThreeBandFilterBank`]
+struct ThreeBandCoefficients {
+    input: Vec<Coefficients<f64>>,
+    low_lp: [Coefficients<f64>; 2],
+    mid_bp: [Coefficients<f64>; 4],
+    high_hp: [Coefficients<f64>; 2],
+}
+
+impl ThreeBandCoefficients {
     /// Both the sample rate and the frequencies must have been validated.
     fn new(
         sample_rate_hz: f32,
@@ -207,15 +211,56 @@ impl ThreeBandFilterBank {
             high_lp_hz,
             high_hp_hz,
         } = *config;
-        let low_lp = new_biquad(biquad::Type::LowPass, sample_rate_hz, low_lp_hz);
-        let low_hp = new_biquad(biquad::Type::HighPass, sample_rate_hz, low_hp_hz);
-        let high_lp = new_biquad(biquad::Type::LowPass, sample_rate_hz, high_lp_hz);
-        let high_hp = new_biquad(biquad::Type::HighPass, sample_rate_hz, high_hp_hz);
+        let low_lp = new_coefficients(biquad::Type::LowPass, sample_rate_hz, low_lp_hz);
+        let low_hp = new_coefficients(biquad::Type::HighPass, sample_rate_hz, low_hp_hz);
+        let high_lp = new_coefficients(biquad::Type::LowPass, sample_rate_hz, high_lp_hz);
+        let high_hp = new_coefficients(biquad::Type::HighPass, sample_rate_hz, high_hp_hz);
         Self {
-            input: new_weighting_filters(input_weighting, f64::from(sample_rate_hz)),
+            input: input_weighting.sections(f64::from(sample_rate_hz)),
             low_lp: [low_lp, low_lp],
             mid_bp: [low_hp, low_hp, high_lp, high_lp],
             high_hp: [high_hp, high_hp],
+        }
+    }
+
+    /// The factors by which the power of a frequency is changed
+    ///
+    /// The frequency is relative to the sample rate.
+    fn power_response(&self, freq: f64) -> Bands<f64> {
+        let Self {
+            input,
+            low_lp,
+            mid_bp,
+            high_hp,
+        } = self;
+        let all = power_response(input, freq);
+        Bands {
+            all,
+            low: all * power_response(low_lp, freq),
+            mid: all * power_response(mid_bp, freq),
+            high: all * power_response(high_hp, freq),
+        }
+    }
+}
+
+impl ThreeBandFilterBank {
+    /// Both the sample rate and the frequencies must have been validated.
+    fn new(
+        sample_rate_hz: f32,
+        input_weighting: InputWeighting,
+        config: &ThreeBandFilterFreqConfig,
+    ) -> Self {
+        let ThreeBandCoefficients {
+            input,
+            low_lp,
+            mid_bp,
+            high_hp,
+        } = ThreeBandCoefficients::new(sample_rate_hz, input_weighting, config);
+        Self {
+            input: input.into_iter().map(DirectForm2Transposed::new).collect(),
+            low_lp: low_lp.map(DirectForm2Transposed::new),
+            mid_bp: mid_bp.map(DirectForm2Transposed::new),
+            high_hp: high_hp.map(DirectForm2Transposed::new),
         }
     }
 
@@ -354,6 +399,19 @@ impl WaveformFilterConfig {
     /// See also: [`WaveformFilter::bins_per_sec()`]
     pub(crate) fn effective_bins_per_sec(&self) -> f64 {
         f64::from(self.sample_rate_hz) / self.samples_per_bin()
+    }
+
+    /// The factors by which the filter changes the power of a frequency in Hz
+    ///
+    /// Includes the input weighting. The configuration must be valid.
+    pub(crate) fn power_response(&self) -> impl Fn(f64) -> Bands<f64> + use<> {
+        let sample_rate_hz = f64::from(self.sample_rate_hz);
+        let coefficients = ThreeBandCoefficients::new(
+            self.sample_rate_hz,
+            self.input_weighting,
+            &self.filter_freqs,
+        );
+        move |freq_hz| coefficients.power_response(freq_hz / sample_rate_hz)
     }
 
     fn validate(&self) -> Result<(), WaveformFilterConfigError> {
@@ -504,7 +562,7 @@ impl WaveformFilter {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use crate::{FilteredWaveformVal, normalize_bins, waveform::tests::assert_near};
 
     use super::*;
@@ -521,7 +579,7 @@ mod tests {
         bins
     }
 
-    fn collect_bins(
+    pub(crate) fn collect_bins(
         filter: WaveformFilter,
         samples: impl IntoIterator<Item = f32>,
     ) -> Vec<FilteredWaveformBin> {

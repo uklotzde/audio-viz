@@ -3,9 +3,7 @@
 
 //! Pleasant colors for displaying waveforms.
 
-use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
-
-use super::{FilteredWaveformVal, ThreeBandFilterFreqConfig, WaveformFilterConfig};
+use super::{Bands, FilteredWaveformVal, WaveformFilterConfig};
 
 /// The color of each frequency band
 ///
@@ -45,17 +43,21 @@ impl Default for SpectralPalette {
 const MUSIC_MIN_FREQ_HZ: f64 = 30.0;
 const MUSIC_MAX_FREQ_HZ: f64 = 16_000.0;
 
-/// Number of steps for integrating the power of a band
+/// Number of steps for integrating the power of all bands
+///
+/// About 28 steps per octave
 const INTEGRATION_STEPS: u32 = 256;
+
+/// Maximum gain of a band compared to the band with the most power (30 dB)
+///
+/// Bands that are almost empty for extreme crossover frequencies or low sample
+/// rates would otherwise get huge gains that only amplify noise.
+const MAX_RELATIVE_GAIN: f64 = 32.0;
 
 /// The duration that is covered by blending colors on each side
 ///
-/// 4 values for 150 values per second:
-///
-/// - Long enough to smooth the variations of the low band. A single bin
-///   covers only 6.7 ms, but half a period of a 40 Hz tone takes 12.5 ms.
-/// - Short enough to separate the colors of successive notes, e.g. of a kick
-///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
+/// 4 values for 150 values per second. See [`SpectralColorConfig::blend_radius_for()`]
+/// for the rationale.
 const BLEND_SECS: f64 = 4.0 / 150.0;
 
 /// The gain of each frequency band for mixing colors
@@ -81,7 +83,8 @@ impl SpectralGains {
     /// Calculate gains for music from the configuration of a filter
     ///
     /// Compensates for the lower level of high frequencies in music.
-    /// Considers the crossover frequencies, the sample rate, and the input weighting.
+    /// Considers the frequency response of the filter for each band, including the
+    /// input weighting.
     ///
     /// Balances the energy values of all bands for an average spectrum with a
     /// power density that decreases by 4.5 dB per octave between 30 Hz and
@@ -92,53 +95,42 @@ impl SpectralGains {
     /// The high band ends at half the sample rate, if that is lower than 16 kHz.
     /// It then contains less energy and needs a higher gain.
     ///
+    /// The gains of almost empty bands are limited to 30 dB above the lowest gain.
+    ///
     /// The configuration must be valid, i.e. accepted by
     /// [`WaveformFilter::new()`](crate::WaveformFilter::new).
     #[must_use]
     pub fn for_filter(config: &WaveformFilterConfig) -> Self {
-        let WaveformFilterConfig {
-            sample_rate_hz,
-            bins_per_sec: _,
-            input_weighting,
-            filter_freqs:
-                ThreeBandFilterFreqConfig {
-                    low_lp_hz,
-                    low_hp_hz,
-                    high_lp_hz,
-                    high_hp_hz,
-                },
-        } = *config;
-        let [sample_rate_hz, low_lp_hz, low_hp_hz, high_lp_hz, high_hp_hz] =
-            [sample_rate_hz, low_lp_hz, low_hp_hz, high_lp_hz, high_hp_hz].map(f64::from);
-        let weighting = input_weighting.power_response(sample_rate_hz);
-        // -4.5 dB per octave corresponds to a power density of f^-1.5. The power
-        // of a band is the integral of this density multiplied by the weighting.
-        // Substituting x = f^-0.5 cancels out the density, except for a common
-        // factor. What remains is the mean weighting for equidistant values of x,
-        // multiplied by the width of the band.
-        //
-        // Each band covers at least one octave around its center. Otherwise it
-        // would be (almost) empty for extreme crossover frequencies, although the
-        // slopes of the filters always pass some energy.
-        let power = |min_hz: f64, max_hz: f64| {
-            let center_hz = (min_hz * max_hz).sqrt();
-            let min_hz = min_hz.min(center_hz * FRAC_1_SQRT_2);
-            let max_hz = max_hz.max(center_hz * SQRT_2);
-            let min_x = max_hz.sqrt().recip();
-            let step = (min_hz.sqrt().recip() - min_x) / f64::from(INTEGRATION_STEPS);
-            (0..INTEGRATION_STEPS)
-                .map(|i| weighting((min_x + (f64::from(i) + 0.5) * step).powi(-2)))
-                .sum::<f64>()
-                * step
-        };
-        let low = power(MUSIC_MIN_FREQ_HZ, low_lp_hz);
-        let mid = power(low_hp_hz, high_lp_hz);
-        let high = power(high_hp_hz, MUSIC_MAX_FREQ_HZ.min(sample_rate_hz / 2.0));
+        let response = config.power_response();
+        let min_hz = MUSIC_MIN_FREQ_HZ;
+        let max_hz = MUSIC_MAX_FREQ_HZ.min(f64::from(config.sample_rate_hz) / 2.0);
+        // Integrate the power of each band over the logarithm of the frequency.
+        // -4.5 dB per octave corresponds to a power density of f^-1.5 per Hz, i.e.
+        // f^-0.5 per octave. The constant step size is omitted, because only the
+        // ratios between the bands matter.
+        let mut power = Bands::<f64>::default();
+        for i in 0..INTEGRATION_STEPS {
+            let position = (f64::from(i) + 0.5) / f64::from(INTEGRATION_STEPS);
+            let freq_hz = min_hz * (max_hz / min_hz).powf(position);
+            let density = freq_hz.sqrt().recip();
+            let Bands {
+                all: _,
+                low,
+                mid,
+                high,
+            } = response(freq_hz);
+            power.low += low * density;
+            power.mid += mid * density;
+            power.high += high * density;
+        }
+        let max_power = power.low.max(power.mid).max(power.high);
+        let gain = |power: f64| (max_power / power).sqrt().min(MAX_RELATIVE_GAIN);
+        let low_gain = gain(power.low);
         #[expect(clippy::cast_possible_truncation)]
         Self {
             low: 1.0,
-            mid: (low / mid).sqrt() as f32,
-            high: (low / high).sqrt() as f32,
+            mid: (gain(power.mid) / low_gain) as f32,
+            high: (gain(power.high) / low_gain) as f32,
         }
     }
 
@@ -224,9 +216,13 @@ impl SpectralColorConfig {
     /// Calculate the [`Self::blend_radius`] for a resolution
     ///
     /// The radius is a number of values and not a duration. The result covers
-    /// about 27 ms on each side, independent of the resolution. This smooths the
-    /// variations of the low band, but still separates the colors of successive
-    /// notes.
+    /// about 27 ms on each side, independent of the resolution:
+    ///
+    /// - Long enough to smooth the variations of the low band. Half a period of a
+    ///   40 Hz tone takes 12.5 ms, but a single bin covers only 6.7 ms for 150 bins
+    ///   per second.
+    /// - Short enough to separate the colors of successive notes, e.g. of a kick
+    ///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
     ///
     /// Pass the number of values per second that are used for calculating colors:
     ///
@@ -330,10 +326,10 @@ fn mix_bands(
     palette: &[[f32; 3]; 3],
 ) -> [f32; 3] {
     let amplified = FilteredWaveformVal {
-        all: val.all,
         low: val.low * low_gain,
         mid: val.mid * mid_gain,
         high: val.high * high_gain,
+        ..val
     };
     let Some(weights) = amplified.relative_band_powers() else {
         return [0.0; 3];
@@ -389,7 +385,10 @@ fn srgb_from_linear(component: f32) -> f32 {
 mod tests {
     use std::f64::consts::TAU;
 
-    use crate::{FilteredWaveformBin, InputWeighting, WaveformFilter};
+    use crate::{
+        FilteredWaveformBin, InputWeighting, ThreeBandFilterFreqConfig, WaveformFilter,
+        filter::tests::collect_bins,
+    };
 
     use super::*;
 
@@ -468,13 +467,13 @@ mod tests {
             Some((low, mid, high))
         };
         assert_near(weights(SpectralGains::UNITY), (0.775, 0.194, 0.031));
-        assert_near(weights(default_config().gains), (0.530, 0.306, 0.164));
+        assert_near(weights(default_config().gains), (0.500, 0.335, 0.165));
     }
 
     #[test]
     fn gains_for_default_filter() {
         let SpectralGains { low, mid, high } = default_config().gains;
-        assert_near(Some((low, mid, high)), (1.0, 1.521, 2.782));
+        assert_near(Some((low, mid, high)), (1.0, 1.636, 2.873));
     }
 
     #[test]
@@ -492,7 +491,10 @@ mod tests {
             })
         };
         let SpectralGains { low, mid, high } = gains(InputWeighting::Flat, 300.0, 4000.0);
-        assert_near(Some((low, mid, high)), (1.0, 1.725, 3.974));
+        assert_near(Some((low, mid, high)), (1.0, 1.855, 4.240));
+        // The slopes attenuate a narrow mid band.
+        let SpectralGains { low, mid, high } = gains(InputWeighting::Flat, 500.0, 700.0);
+        assert_near(Some((low, mid, high)), (1.0, 6.859, 2.242));
         // Extreme, but valid frequencies
         for (low_mid_hz, mid_high_hz) in [
             (20.0, 21.0),
@@ -504,7 +506,8 @@ mod tests {
                 let SpectralGains { low, mid, high } =
                     gains(input_weighting, low_mid_hz, mid_high_hz);
                 for gain in [low, mid, high] {
-                    assert!(gain.is_finite() && gain > 0.0, "{gain}");
+                    assert!(gain > 0.0, "{gain}");
+                    assert!(f64::from(gain) <= MAX_RELATIVE_GAIN, "{gain}");
                 }
             }
         }
@@ -519,32 +522,32 @@ mod tests {
             })
             .high
         };
-        // Not affected
-        assert!((high_gain(32_000.0) - high_gain(96_000.0)).abs() < 1e-3);
+        // Almost not affected
+        assert!((high_gain(32_000.0) - high_gain(96_000.0)).abs() < 0.02);
         // The high band only covers 2 to 4 kHz.
-        assert!((high_gain(8000.0) - 4.133).abs() < 1e-3);
-        // Almost no high band
-        let high_gain = high_gain(4001.0);
-        assert!(high_gain > 1.0 && high_gain < 5.0, "{high_gain}");
+        assert!((high_gain(8000.0) - 4.339).abs() < 1e-3);
+        // Almost no high band, i.e. limited
+        assert!((f64::from(high_gain(4001.0)) - MAX_RELATIVE_GAIN).abs() < 1e-3);
     }
 
     #[test]
     fn gains_balance_filtered_music() {
         // The power density decreases by 4.5 dB per octave, i.e. the amplitudes of
         // sine waves with logarithmic spacing decrease by 1.5 dB per octave.
-        let freqs_hz = (0..=108)
+        let sines = (0..=108)
             .map(|i| 30.0 * (f64::from(i) / 12.0).exp2())
             .filter(|freq_hz| *freq_hz < 16_000.0)
+            .map(|freq_hz| (freq_hz, 0.1 * freq_hz.powf(-0.25)))
             .collect::<Vec<_>>();
         #[expect(clippy::cast_possible_truncation)]
         let samples = (0..88_200u32)
             .map(|index| {
                 let secs = f64::from(index) / 44_100.0;
-                freqs_hz
+                sines
                     .iter()
-                    .map(|freq_hz| {
+                    .map(|(freq_hz, amplitude)| {
                         // Different phases prevent a huge initial peak.
-                        0.1 * freq_hz.powf(-0.25) * (TAU * freq_hz * secs + freq_hz).sin()
+                        amplitude * (TAU * freq_hz * secs + freq_hz).sin()
                     })
                     .sum::<f64>() as f32
             })
@@ -555,16 +558,13 @@ mod tests {
                 ..Default::default()
             };
             let gains = SpectralGains::for_filter(&config);
-            let mut filter = WaveformFilter::new(config).unwrap();
-            let bins = samples
-                .iter()
-                .filter_map(|sample| filter.add_sample(*sample))
-                .collect::<Vec<_>>();
+            let filter = WaveformFilter::new(config).unwrap();
+            let bins = collect_bins(filter, samples.iter().copied());
             let energy = FilteredWaveformBin::merge(&bins[bins.len() / 2..]).energy();
             let low = energy.low * gains.low;
             for amplified in [energy.mid * gains.mid, energy.high * gains.high] {
                 assert!(
-                    (amplified / low - 1.0).abs() < 0.1,
+                    (amplified / low - 1.0).abs() < 0.03,
                     "{input_weighting:?}: {gains:?}, {energy:?}"
                 );
             }
