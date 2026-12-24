@@ -1,0 +1,301 @@
+// SPDX-FileCopyrightText: The audio-viz authors
+// SPDX-License-Identifier: MPL-2.0
+
+//! Pleasant colors for displaying waveforms.
+
+use super::FilteredWaveformVal;
+
+/// The color of each frequency band
+///
+/// All colors are sRGB (red, green, blue) with components in the range `0..=1`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpectralPalette {
+    pub low: (f32, f32, f32),
+    pub mid: (f32, f32, f32),
+    pub high: (f32, f32, f32),
+}
+
+impl SpectralPalette {
+    /// Primary colors: red, green, blue
+    pub const PRIMARY: Self = Self {
+        low: (1.0, 0.0, 0.0),
+        mid: (0.0, 1.0, 0.0),
+        high: (0.0, 0.0, 1.0),
+    };
+
+    /// Softer variants of red, green, blue
+    pub const SOFT: Self = Self {
+        low: (1.0, 0.235, 0.196),
+        mid: (0.275, 0.863, 0.431),
+        high: (0.275, 0.51, 1.0),
+    };
+}
+
+impl Default for SpectralPalette {
+    fn default() -> Self {
+        Self::SOFT
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpectralColorConfig {
+    pub palette: SpectralPalette,
+
+    /// The number of adjacent values on each side for blending colors
+    ///
+    /// Disable blending with 0.
+    pub blend_radius: usize,
+
+    /// How much of the white component is removed in the range `0..=1`
+    ///
+    /// Otherwise passages that cover all frequencies would appear almost white.
+    pub white_reduction: f32,
+
+    /// The strongest color component in the range `0..=1`
+    ///
+    /// Reduce the brightness for displaying waveforms on a bright background.
+    pub brightness: f32,
+}
+
+impl SpectralColorConfig {
+    pub const DEFAULT: Self = Self {
+        palette: SpectralPalette::SOFT,
+        blend_radius: 12,
+        white_reduction: 0.8,
+        brightness: 1.0,
+    };
+}
+
+impl Default for SpectralColorConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+/// Calculate smoothly blended sRGB colors
+///
+/// Returns a color for each value, i.e. for each column of the displayed
+/// waveform. The color is `None` if there is only silence nearby.
+///
+/// The color of each value is a mix of the palette colors according to the
+/// squared values of the frequency bands. It is blended with the colors of
+/// adjacent values. Both close and loud values ([`FilteredWaveformVal::all`])
+/// contribute more. All calculations are done in linear color space to prevent
+/// muddy transitions.
+///
+/// All colors have the same brightness, because the loudness is already visible
+/// as the height of the waveform.
+#[must_use]
+pub fn blended_spectral_colors(
+    vals: &[FilteredWaveformVal],
+    config: &SpectralColorConfig,
+) -> Vec<Option<(f32, f32, f32)>> {
+    let SpectralColorConfig {
+        palette,
+        blend_radius,
+        white_reduction,
+        brightness,
+    } = config;
+    let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
+    let weighted_colors = vals
+        .iter()
+        .map(|val| mix_bands(*val, &palette).map(|component| component * val.all))
+        .collect::<Vec<_>>();
+    (0..vals.len())
+        .map(|index| {
+            let start = index.saturating_sub(*blend_radius);
+            let end = index
+                .saturating_add(*blend_radius)
+                .saturating_add(1)
+                .min(vals.len());
+            let mut sum = [0.0; 3];
+            for (other, color) in weighted_colors[start..end].iter().enumerate() {
+                let distance = index.abs_diff(start + other);
+                #[expect(clippy::cast_precision_loss)]
+                let proximity = 1.0 - distance as f32 / (*blend_radius as f32 + 1.0);
+                for (sum, component) in sum.iter_mut().zip(color) {
+                    *sum += proximity * component;
+                }
+            }
+            let saturated = saturate(sum, white_reduction.clamp(0.0, 1.0))?;
+            let [red, green, blue] =
+                saturated.map(|component| srgb_from_linear(component) * brightness);
+            Some((red, green, blue))
+        })
+        .collect()
+}
+
+/// Mix the linear colors of all bands according to their squared values.
+///
+/// Returns black for silence.
+fn mix_bands(val: FilteredWaveformVal, palette: &[[f32; 3]; 3]) -> [f32; 3] {
+    let FilteredWaveformVal {
+        all: _,
+        low,
+        mid,
+        high,
+    } = val;
+    let max = low.max(mid).max(high);
+    if max <= 0.0 {
+        return [0.0; 3];
+    }
+    // Normalize before squaring to prevent underflows.
+    let weights = [low, mid, high].map(|band| (band / max) * (band / max));
+    let weight_sum = weights.iter().sum::<f32>();
+    let mut mixed = [0.0; 3];
+    for (weight, color) in weights.iter().zip(palette) {
+        for (mixed, component) in mixed.iter_mut().zip(color) {
+            *mixed += weight / weight_sum * component;
+        }
+    }
+    mixed
+}
+
+/// Reduce the white component and scale the strongest component to 1.
+///
+/// Returns `None` for black.
+fn saturate(color: [f32; 3], white_reduction: f32) -> Option<[f32; 3]> {
+    let max = color.into_iter().fold(0.0, f32::max);
+    if max <= 0.0 {
+        return None;
+    }
+    let color = color.map(|component| component / max);
+    let white = white_reduction * color.into_iter().fold(1.0, f32::min);
+    if white >= 1.0 {
+        // Perfectly white
+        return Some(color);
+    }
+    Some(color.map(|component| (component - white) / (1.0 - white)))
+}
+
+/// <https://en.wikipedia.org/wiki/SRGB>
+fn linear_from_srgb((red, green, blue): (f32, f32, f32)) -> [f32; 3] {
+    [red, green, blue].map(|component| {
+        if component <= 0.040_45 {
+            component / 12.92
+        } else {
+            ((component + 0.055) / 1.055).powf(2.4)
+        }
+    })
+}
+
+fn srgb_from_linear(component: f32) -> f32 {
+    if component <= 0.003_130_8 {
+        component * 12.92
+    } else {
+        1.055 * component.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const UNMODIFIED: SpectralColorConfig = SpectralColorConfig {
+        palette: SpectralPalette::SOFT,
+        blend_radius: 0,
+        white_reduction: 0.0,
+        brightness: 1.0,
+    };
+
+    const fn val(low: f32, mid: f32, high: f32) -> FilteredWaveformVal {
+        FilteredWaveformVal {
+            all: 1.0,
+            low,
+            mid,
+            high,
+        }
+    }
+
+    fn color(val: FilteredWaveformVal, config: &SpectralColorConfig) -> Option<(f32, f32, f32)> {
+        let colors = blended_spectral_colors(&[val], config);
+        assert_eq!(colors.len(), 1);
+        colors[0]
+    }
+
+    fn assert_near(actual: Option<(f32, f32, f32)>, expected: (f32, f32, f32)) {
+        let (red, green, blue) = actual.expect("color");
+        for (actual, expected) in [(red, expected.0), (green, expected.1), (blue, expected.2)] {
+            assert!((actual - expected).abs() < 1e-3, "{actual} <> {expected}");
+        }
+    }
+
+    #[test]
+    fn colors_of_single_bands() {
+        // Independent of the absolute values, even if they are tiny
+        for level in [1.0, 0.1, 1e-30] {
+            let SpectralPalette { low, mid: _, high } = SpectralPalette::SOFT;
+            assert_near(color(val(level, 0.0, 0.0), &UNMODIFIED), low);
+            assert_near(color(val(0.0, 0.0, level), &UNMODIFIED), high);
+        }
+    }
+
+    #[test]
+    fn mixed_colors() {
+        let primary = SpectralColorConfig {
+            palette: SpectralPalette::PRIMARY,
+            ..UNMODIFIED
+        };
+        assert_near(color(val(0.5, 0.5, 0.0), &primary), (1.0, 1.0, 0.0));
+        assert_near(color(val(0.5, 0.5, 0.5), &primary), (1.0, 1.0, 1.0));
+        let darker = SpectralColorConfig {
+            brightness: 0.5,
+            ..primary
+        };
+        assert_near(color(val(0.5, 0.5, 0.0), &darker), (0.5, 0.5, 0.0));
+    }
+
+    #[test]
+    fn silence_has_no_color() {
+        assert_eq!(color(Default::default(), &Default::default()), None);
+        assert_eq!(blended_spectral_colors(&[], &Default::default()), []);
+    }
+
+    #[test]
+    fn white_reduction_increases_saturation() {
+        let saturation = |white_reduction| {
+            let config = SpectralColorConfig {
+                white_reduction,
+                ..UNMODIFIED
+            };
+            let (red, green, blue) = color(val(0.5, 0.4, 0.3), &config).unwrap();
+            red.max(green).max(blue) - red.min(green).min(blue)
+        };
+        assert!(saturation(0.0) < saturation(0.5));
+        assert!(saturation(0.5) < saturation(1.0));
+        // White must not become black or NaN.
+        assert_eq!(saturate([0.5; 3], 1.0), Some([1.0; 3]));
+    }
+
+    #[test]
+    fn adjacent_colors_are_blended() {
+        let mut vals = vec![val(0.5, 0.0, 0.0); 20];
+        vals.extend([val(0.0, 0.0, 0.5); 20]);
+        let colors = blended_spectral_colors(&vals, &Default::default())
+            .into_iter()
+            .map(Option::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(colors.len(), vals.len());
+        // Not affected if farther away than the radius
+        assert_near(Some(colors[0]), colors[7]);
+        assert_near(Some(colors[39]), colors[32]);
+        for adjacent in colors.windows(2) {
+            let [left, right] = adjacent else {
+                unreachable!()
+            };
+            // Gradual transition from red to blue
+            assert!(left.0 >= right.0 - 1e-3 && left.2 <= right.2 + 1e-3);
+            assert!((left.0 - right.0).abs() < 0.3);
+        }
+    }
+
+    #[test]
+    fn huge_blend_radius() {
+        let config = SpectralColorConfig {
+            blend_radius: usize::MAX,
+            ..Default::default()
+        };
+        let colors = blended_spectral_colors(&[val(0.5, 0.0, 0.0); 3], &config);
+        assert!(colors.iter().all(Option::is_some));
+    }
+}

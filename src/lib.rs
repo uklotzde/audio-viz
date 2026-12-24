@@ -4,6 +4,9 @@
 #![expect(rustdoc::invalid_rust_codeblocks)]
 #![doc = include_str!("../README.md")]
 
+mod color;
+pub use color::{SpectralColorConfig, SpectralPalette, blended_spectral_colors};
+
 mod filter;
 pub use filter::{
     ThreeBandFilterFreqConfig, WaveformFilter, WaveformFilterConfig, WaveformFilterConfigError,
