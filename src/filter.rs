@@ -141,6 +141,34 @@ fn new_biquad(
     DirectForm2Transposed::new(coefficients)
 }
 
+/// Filter states with a lower magnitude are flushed to zero.
+///
+/// Far below any audible level, but large enough that neither the products
+/// with filter coefficients nor the squared output values become subnormal.
+const MIN_FILTER_STATE: f64 = 1e-30;
+
+const fn flush_to_zero(state: f64) -> f64 {
+    if state.abs() < MIN_FILTER_STATE {
+        0.0
+    } else {
+        state
+    }
+}
+
+/// Run a sample through cascaded filters
+///
+/// The state of recursive filters decays exponentially when the signal fades
+/// into silence. It must not become subnormal, because calculations with
+/// subnormal values are very slow on many CPUs.
+fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
+    filters.iter_mut().fold(sample, |sample, filter| {
+        let output = filter.run(sample);
+        filter.s1 = flush_to_zero(filter.s1);
+        filter.s2 = flush_to_zero(filter.s2);
+        output
+    })
+}
+
 // 3-band crossover using 4th-order Linkwitz-Riley (LR4) LP/HP filters (2 cascaded 2nd-order Butterworth)
 // and two 2nd-order Butterworth LP/HP filters for the mid band.
 //
@@ -194,15 +222,9 @@ impl ThreeBandFilterBank {
             mid_bp,
             high_hp,
         } = self;
-        let low = low_lp
-            .iter_mut()
-            .fold(all, |sample, filter| filter.run(sample));
-        let mid = mid_bp
-            .iter_mut()
-            .fold(all, |sample, filter| filter.run(sample));
-        let high = high_hp
-            .iter_mut()
-            .fold(all, |sample, filter| filter.run(sample));
+        let low = run_cascade(low_lp, all);
+        let mid = run_cascade(mid_bp, all);
+        let high = run_cascade(high_hp, all);
         FilteredSample {
             all,
             low,
@@ -454,6 +476,39 @@ mod tests {
                     assert!(val.high.is_zero());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn filter_state_decays_to_zero_without_subnormals() {
+        let mut filter_bank =
+            ThreeBandFilterBank::new(DEFAULT_SAMPLE_RATE_HZ, &ThreeBandFilterFreqConfig::DEFAULT);
+        let states = |filter_bank: &ThreeBandFilterBank| {
+            let ThreeBandFilterBank {
+                low_lp,
+                mid_bp,
+                high_hp,
+            } = filter_bank;
+            [low_lp, mid_bp, high_hp].map(|filters| filters.map(|filter| [filter.s1, filter.s2]))
+        };
+        // An impulse, followed by 2 seconds of silence
+        for sample in std::iter::once(1.0).chain(std::iter::repeat_n(0.0, 88_200)) {
+            let FilteredSample {
+                all,
+                low,
+                mid,
+                high,
+            } = filter_bank.run(sample);
+            for val in [all, low, mid, high] {
+                assert!(!val.is_subnormal());
+                assert!(!(val * val).is_subnormal());
+            }
+            for state in states(&filter_bank).as_flattened().as_flattened() {
+                assert!(!state.is_subnormal());
+            }
+        }
+        for state in states(&filter_bank).as_flattened().as_flattened() {
+            assert_eq!(*state, 0.0);
         }
     }
 
