@@ -1,0 +1,129 @@
+// SPDX-FileCopyrightText: The audio-viz authors
+// SPDX-License-Identifier: MPL-2.0
+
+//! Post-processing the bins of a whole track.
+
+use super::{FilteredWaveformBin, WaveformBin};
+
+/// Reduce the number of bins
+///
+/// Merges consecutive bins evenly for obtaining a fixed-width overview.
+/// Returns at most `max_bins` bins. All bins are preserved if there are
+/// fewer than that.
+#[must_use]
+pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<FilteredWaveformBin> {
+    let num_bins = bins.len().min(max_bins);
+    if num_bins == 0 {
+        return vec![];
+    }
+    // Equals `index * bins.len() / num_bins`, but doesn't overflow for
+    // long tracks on 32-bit platforms.
+    let (quotient, remainder) = (bins.len() / num_bins, bins.len() % num_bins);
+    let start_of = |index: usize| index * quotient + index * remainder / num_bins;
+    (0..num_bins)
+        .map(|index| FilteredWaveformBin::merge(&bins[start_of(index)..start_of(index + 1)]))
+        .collect()
+}
+
+impl FilteredWaveformBin {
+    /// Merge multiple bins into a single bin
+    ///
+    /// The result contains the maximum of the peak values and the root mean
+    /// square of the energy values. All bins are supposed to cover the same
+    /// number of samples. Returns an empty bin if the slice is empty.
+    #[must_use]
+    pub fn merge(bins: &[Self]) -> Self {
+        let merge_band = |band: fn(&Self) -> WaveformBin| merge_band(bins.iter().map(band));
+        Self {
+            all: merge_band(|bin| bin.all),
+            low: merge_band(|bin| bin.low),
+            mid: merge_band(|bin| bin.mid),
+            high: merge_band(|bin| bin.high),
+        }
+    }
+}
+
+fn merge_band(bins: impl ExactSizeIterator<Item = WaveformBin>) -> WaveformBin {
+    if bins.len() == 0 {
+        return Default::default();
+    }
+    #[expect(clippy::cast_precision_loss)]
+    let count = bins.len() as f64;
+    let (peak, sum) = bins.fold((0.0f32, 0.0), |(peak, sum), bin| {
+        let energy = f64::from(bin.energy);
+        (peak.max(bin.peak), sum + energy * energy)
+    });
+    #[expect(clippy::cast_possible_truncation)]
+    let energy = (sum / count).sqrt() as f32;
+    WaveformBin { peak, energy }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bin(peak: f32, energy: f32) -> FilteredWaveformBin {
+        let scaled = |factor| WaveformBin {
+            peak: peak * factor,
+            energy: energy * factor,
+        };
+        FilteredWaveformBin {
+            all: scaled(1.0),
+            low: scaled(0.75),
+            mid: scaled(0.5),
+            high: scaled(0.25),
+        }
+    }
+
+    fn assert_near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-6, "{actual} <> {expected}");
+    }
+
+    #[test]
+    fn merge_bins() {
+        let merged = FilteredWaveformBin::merge(&[bin(0.4, 0.3), bin(0.8, 0.1), bin(0.2, 0.0)]);
+        // sqrt((0.09 + 0.01 + 0.0) / 3)
+        let energy = 0.182_574_19;
+        for (band, factor) in [
+            (merged.all, 1.0),
+            (merged.low, 0.75),
+            (merged.mid, 0.5),
+            (merged.high, 0.25),
+        ] {
+            assert_near(band.peak, factor * 0.8);
+            assert_near(band.energy, factor * energy);
+        }
+        assert_eq!(
+            FilteredWaveformBin::merge(&[]),
+            FilteredWaveformBin::default()
+        );
+    }
+
+    #[test]
+    fn downsampling_covers_all_bins_evenly() {
+        for len in [0, 1, 9, 10, 11, 25, 99, 100, 101] {
+            // Each input bin is the loudest one once.
+            for loudest in 0..len {
+                let mut bins = vec![bin(0.1, 0.1); len];
+                bins[loudest].all.peak = 1.0;
+                let overview = downsample_bins(&bins, 10);
+                assert_eq!(overview.len(), len.min(10));
+                let index = overview
+                    .iter()
+                    .position(|bin| bin.all.peak >= 1.0)
+                    .expect("covered");
+                assert!(index * len / overview.len() <= loudest);
+                assert!(loudest < (index + 1) * len / overview.len());
+            }
+        }
+    }
+
+    #[test]
+    fn downsampling_preserves_few_bins() {
+        let bins = [bin(0.4, 0.3), bin(0.8, 0.1)];
+        let overview = downsample_bins(&bins, 1000);
+        assert_eq!(overview.len(), 2);
+        assert_near(overview[0].low.energy, bins[0].low.energy);
+        assert_eq!(downsample_bins(&bins, 0), []);
+    }
+}

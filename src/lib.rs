@@ -9,6 +9,9 @@ pub use filter::{
     ThreeBandFilterFreqConfig, WaveformFilter, WaveformFilterConfig, WaveformFilterConfigError,
 };
 
+mod overview;
+pub use overview::downsample_bins;
+
 mod waveform;
 pub use waveform::{
     FilteredWaveformBin, FilteredWaveformVal, PackedFilteredWaveformBin, PackedWaveformBin,
