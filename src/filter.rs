@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The audio-viz authors
 // SPDX-License-Identifier: MPL-2.0
 
+use std::fmt;
+
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F32};
 
 use super::{FilteredWaveformBin, WaveformBin, WaveformVal};
@@ -36,6 +38,13 @@ const DEFAULT_HIGH_LP_FILTER_HZ: f32 = 1600.0;
 /// Crossover mid/high (high pass)
 const DEFAULT_HIGH_HP_FILTER_HZ: f32 = 1200.0;
 
+/// Crossover frequencies of the 3-band filter
+///
+/// Valid frequencies satisfy the following conditions:
+///
+/// - `MIN_FREQ_HZ <= low_hp_hz <= low_lp_hz < high_hp_hz <= high_lp_hz <= MAX_FREQ_HZ`
+///
+/// Violations are reported by [`WaveformFilter::new()`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreeBandFilterFreqConfig {
     pub low_lp_hz: f32,
@@ -54,12 +63,63 @@ impl ThreeBandFilterFreqConfig {
         high_lp_hz: DEFAULT_HIGH_LP_FILTER_HZ,
         high_hp_hz: DEFAULT_HIGH_HP_FILTER_HZ,
     };
+
+    fn validate(&self) -> Result<(), WaveformFilterConfigError> {
+        let Self {
+            low_lp_hz,
+            low_hp_hz,
+            high_lp_hz,
+            high_hp_hz,
+        } = *self;
+        // All comparisons evaluate to `false` for NaN.
+        let valid = low_hp_hz >= Self::MIN_FREQ_HZ
+            && low_hp_hz <= low_lp_hz // Overlapping mids with lows
+            && low_lp_hz < high_hp_hz // Non-empty mids
+            && high_hp_hz <= high_lp_hz // Overlapping mids with highs
+            && high_lp_hz <= Self::MAX_FREQ_HZ;
+        if !valid {
+            return Err(WaveformFilterConfigError::InvalidFilterFreqs);
+        }
+        Ok(())
+    }
 }
 
 impl Default for ThreeBandFilterFreqConfig {
     fn default() -> Self {
         Self::DEFAULT
     }
+}
+
+/// Invalid [`WaveformFilterConfig`]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WaveformFilterConfigError {
+    /// The filter frequencies are out of range or not ordered as required.
+    ///
+    /// See also: [`ThreeBandFilterFreqConfig`]
+    InvalidFilterFreqs,
+}
+
+impl fmt::Display for WaveformFilterConfigError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::InvalidFilterFreqs => "filter frequencies are out of range or not ordered",
+        })
+    }
+}
+
+impl std::error::Error for WaveformFilterConfigError {}
+
+fn new_biquad(
+    filter_type: biquad::Type<f32>,
+    sample_rate_hz: f32,
+    cutoff_hz: f32,
+) -> DirectForm2Transposed<f32> {
+    let fs = Hertz::<f32>::from_hz(sample_rate_hz).expect("validated sample rate");
+    let f0 = Hertz::<f32>::from_hz(cutoff_hz).expect("validated frequency");
+    let coefficients = Coefficients::from_params(filter_type, fs, f0, Q_BUTTERWORTH_F32)
+        .expect("validated params");
+    DirectForm2Transposed::new(coefficients)
 }
 
 // 3-band crossover using 4th-order Linkwitz-Riley (LR4) LP/HP filters (2 cascaded 2nd-order Butterworth)
@@ -72,59 +132,18 @@ struct ThreeBandFilterBank {
 }
 
 impl ThreeBandFilterBank {
-    #[expect(clippy::needless_pass_by_value)]
-    fn new(fs: Hertz<f32>, config: ThreeBandFilterFreqConfig) -> Self {
+    /// Both the sample rate and the frequencies must have been validated.
+    fn new(sample_rate_hz: f32, config: &ThreeBandFilterFreqConfig) -> Self {
         let ThreeBandFilterFreqConfig {
             low_lp_hz,
             low_hp_hz,
             high_lp_hz,
             high_hp_hz,
-        } = config;
-        debug_assert!(low_hp_hz >= ThreeBandFilterFreqConfig::MIN_FREQ_HZ);
-        debug_assert!(low_hp_hz <= low_lp_hz); // Overlapping mids with lows
-        debug_assert!(low_lp_hz < high_hp_hz); // Non-empty mids
-        debug_assert!(high_hp_hz <= high_lp_hz); // Overlapping mids with highs
-        debug_assert!(high_lp_hz <= ThreeBandFilterFreqConfig::MAX_FREQ_HZ);
-        let low_lp_f0 = Hertz::<f32>::from_hz(low_lp_hz).expect("valid frequency");
-        let low_lp = DirectForm2Transposed::<f32>::new(
-            Coefficients::<f32>::from_params(
-                biquad::Type::LowPass,
-                fs,
-                low_lp_f0,
-                Q_BUTTERWORTH_F32,
-            )
-            .expect("valid params"),
-        );
-        let low_hp_f0 = Hertz::<f32>::from_hz(low_hp_hz).expect("valid frequency");
-        let low_hp = DirectForm2Transposed::<f32>::new(
-            Coefficients::<f32>::from_params(
-                biquad::Type::HighPass,
-                fs,
-                low_hp_f0,
-                Q_BUTTERWORTH_F32,
-            )
-            .expect("valid params"),
-        );
-        let high_lp_f0 = Hertz::<f32>::from_hz(high_lp_hz).expect("valid frequency");
-        let high_lp = DirectForm2Transposed::<f32>::new(
-            Coefficients::<f32>::from_params(
-                biquad::Type::LowPass,
-                fs,
-                high_lp_f0,
-                Q_BUTTERWORTH_F32,
-            )
-            .expect("valid params"),
-        );
-        let high_hp_f0 = Hertz::<f32>::from_hz(high_hp_hz).expect("valid frequency");
-        let high_hp = DirectForm2Transposed::<f32>::new(
-            Coefficients::<f32>::from_params(
-                biquad::Type::HighPass,
-                fs,
-                high_hp_f0,
-                Q_BUTTERWORTH_F32,
-            )
-            .expect("valid params"),
-        );
+        } = *config;
+        let low_lp = new_biquad(biquad::Type::LowPass, sample_rate_hz, low_lp_hz);
+        let low_hp = new_biquad(biquad::Type::HighPass, sample_rate_hz, low_hp_hz);
+        let high_lp = new_biquad(biquad::Type::LowPass, sample_rate_hz, high_lp_hz);
+        let high_hp = new_biquad(biquad::Type::HighPass, sample_rate_hz, high_hp_hz);
         Self {
             low_lp: [low_lp, low_lp],
             mid_bp: [low_hp, high_lp],
@@ -260,7 +279,10 @@ impl FilteredWaveformBinAccumulator {
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaveformFilterConfig {
     pub sample_rate_hz: f32,
+
     pub bins_per_sec: f32,
+
+    /// Crossover frequencies
     pub filter_freqs: ThreeBandFilterFreqConfig,
 }
 
@@ -288,27 +310,28 @@ pub struct WaveformFilter {
 
 impl Default for WaveformFilter {
     fn default() -> Self {
-        Self::new(Default::default())
+        Self::new(Default::default()).expect("valid default config")
     }
 }
 
 impl WaveformFilter {
-    #[must_use]
-    #[expect(clippy::missing_panics_doc)]
-    pub fn new(config: WaveformFilterConfig) -> Self {
+    /// Create a new filter
+    ///
+    /// Returns an error if the configuration is invalid.
+    pub fn new(config: WaveformFilterConfig) -> Result<Self, WaveformFilterConfigError> {
         let WaveformFilterConfig {
             sample_rate_hz,
             bins_per_sec,
             filter_freqs,
         } = config;
-        let sample_rate = Hertz::<f32>::from_hz(sample_rate_hz).expect("valid sample rate");
+        filter_freqs.validate()?;
         let samples_per_bin = (sample_rate_hz / bins_per_sec).max(MIN_SAMPLES_PER_BIN);
-        Self {
+        Ok(Self {
             pending_samples_count: 0.0,
             samples_per_bin,
-            filter_bank: ThreeBandFilterBank::new(sample_rate, filter_freqs),
+            filter_bank: ThreeBandFilterBank::new(sample_rate_hz, &filter_freqs),
             filtered_accumulator: Default::default(),
-        }
+        })
     }
 
     fn finish_bin(&mut self) -> Option<FilteredWaveformBin> {
@@ -355,6 +378,10 @@ mod tests {
         bins
     }
 
+    fn new_err(config: WaveformFilterConfig) -> WaveformFilterConfigError {
+        WaveformFilter::new(config).expect_err("invalid config")
+    }
+
     #[test]
     fn non_finite_samples_are_silence() {
         for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -369,6 +396,39 @@ mod tests {
                     assert!(val.high.is_zero());
                 }
             }
+        }
+    }
+
+    #[test]
+    fn reject_invalid_filter_freqs() {
+        const DEFAULT: ThreeBandFilterFreqConfig = ThreeBandFilterFreqConfig::DEFAULT;
+        for filter_freqs in [
+            // Swapped
+            ThreeBandFilterFreqConfig {
+                low_lp_hz: 1600.0,
+                high_hp_hz: 200.0,
+                ..DEFAULT
+            },
+            ThreeBandFilterFreqConfig {
+                low_hp_hz: 19.0,
+                ..DEFAULT
+            },
+            ThreeBandFilterFreqConfig {
+                high_lp_hz: 20_001.0,
+                ..DEFAULT
+            },
+            ThreeBandFilterFreqConfig {
+                low_lp_hz: f32::NAN,
+                ..DEFAULT
+            },
+        ] {
+            assert_eq!(
+                new_err(WaveformFilterConfig {
+                    filter_freqs,
+                    ..Default::default()
+                }),
+                WaveformFilterConfigError::InvalidFilterFreqs
+            );
         }
     }
 }

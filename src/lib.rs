@@ -5,7 +5,9 @@
 #![doc = include_str!("../README.md")]
 
 mod filter;
-pub use filter::{ThreeBandFilterFreqConfig, WaveformFilter, WaveformFilterConfig};
+pub use filter::{
+    ThreeBandFilterFreqConfig, WaveformFilter, WaveformFilterConfig, WaveformFilterConfigError,
+};
 
 mod waveform;
 pub use waveform::{FilteredWaveformBin, FilteredWaveformVal, WaveformBin, WaveformVal};
