@@ -338,6 +338,9 @@ pub struct WaveformFilterConfig {
     /// Shaping of the input signal before splitting it into bands
     ///
     /// Affects all values, including those of the unfiltered signal.
+    ///
+    /// Disabled by default ([`InputWeighting::Flat`]), because A-weighting
+    /// nearly erases kicks from the waveform.
     pub input_weighting: InputWeighting,
 
     /// Crossover frequencies

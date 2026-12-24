@@ -10,6 +10,9 @@ use biquad::{Coefficients, DirectForm2Transposed};
 #[non_exhaustive]
 pub enum InputWeighting {
     /// Use the input signal as is.
+    ///
+    /// This is the default, because weighting would nearly erase the kicks
+    /// that are essential for navigating within a track.
     #[default]
     Flat,
 
@@ -18,9 +21,9 @@ pub enum InputWeighting {
     /// Approximates the perceived loudness at low levels, i.e. the inverse
     /// ISO 226 equal-loudness-level contour at 40 phons.
     ///
-    /// Strongly attenuates low frequencies, e.g. by 30 dB at 50 Hz. The bass
-    /// drum becomes much less prominent in both the height and the color of
-    /// the waveform.
+    /// Only use this for displaying the perceived loudness. It attenuates low
+    /// frequencies strongly, e.g. by 30 dB at 50 Hz. Kicks nearly vanish from
+    /// both the height and the color of the waveform.
     ///
     /// High frequencies are attenuated too much when approaching half the
     /// sample rate.
@@ -53,7 +56,9 @@ pub(crate) fn new_weighting_filters(
 }
 
 fn a_weighting(sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
-    // Bilinear transform with pre-warping of each pole
+    // Bilinear transform with pre-warping of each pole. The analog filter has
+    // 4 zeros at 0 Hz, 2 poles each at `POLE_1_HZ` and `POLE_4_HZ`, and a single
+    // pole each at `POLE_2_HZ` and `POLE_3_HZ`.
     let pole = |freq_hz: f64| {
         let k = (PI * freq_hz / sample_rate_hz).tan();
         (1.0 - k) / (1.0 + k)
@@ -79,6 +84,8 @@ fn a_weighting(sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
         section(1.0, pole(POLE_1_HZ), pole(POLE_1_HZ)),
         section(1.0, pole(POLE_2_HZ), pole(POLE_3_HZ)),
     ];
+    // Poles above the Nyquist frequency cannot be represented. Omitting them
+    // only has a minor effect on the remaining, lower frequencies.
     if POLE_4_HZ < sample_rate_hz / 2.0 {
         sections.push(section(-1.0, pole(POLE_4_HZ), pole(POLE_4_HZ)));
     }
