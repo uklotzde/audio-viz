@@ -16,7 +16,7 @@ const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
 // which uses a resolution of 150 points/sec resolution.
 const DEFAULT_BINS_PER_SEC: f32 = 150.0;
 
-const MIN_SAMPLES_PER_BIN: f32 = 64.0;
+const MIN_SAMPLES_PER_BIN: f64 = 64.0;
 
 // Rekordbox bands: ~200/2000 Hz
 // Superpowered bands: 200/1600 Hz
@@ -102,6 +102,9 @@ pub enum WaveformFilterConfigError {
     /// The sample rate is not finite and positive.
     InvalidSampleRate,
 
+    /// The number of bins per second is not finite and positive.
+    InvalidBinsPerSec,
+
     /// The filter frequencies are out of range or not ordered as required.
     ///
     /// See also: [`ThreeBandFilterFreqConfig`]
@@ -115,6 +118,7 @@ impl fmt::Display for WaveformFilterConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::InvalidSampleRate => "sample rate must be finite and positive",
+            Self::InvalidBinsPerSec => "bins per second must be finite and positive",
             Self::InvalidFilterFreqs => "filter frequencies are out of range or not ordered",
             Self::SampleRateTooLow => {
                 "sample rate must be greater than twice the highest filter frequency"
@@ -244,7 +248,7 @@ impl WaveformBinAccumulator {
 
 #[derive(Debug, Default)]
 struct FilteredWaveformBinAccumulator {
-    sample_count: u32,
+    sample_count: u64,
     all: WaveformBinAccumulator,
     low: WaveformBinAccumulator,
     mid: WaveformBinAccumulator,
@@ -277,7 +281,8 @@ impl FilteredWaveformBinAccumulator {
         if sample_count == 0 {
             return None;
         }
-        let rms_div = f64::from(sample_count);
+        #[expect(clippy::cast_precision_loss)]
+        let rms_div = sample_count as f64;
         let all = all.finish(rms_div);
         let low = low.finish(rms_div);
         let mid = mid.finish(rms_div);
@@ -298,6 +303,9 @@ pub struct WaveformFilterConfig {
     /// Must be finite and greater than twice the highest filter frequency.
     pub sample_rate_hz: f32,
 
+    /// Requested number of bins per second
+    ///
+    /// Must be finite and positive.
     pub bins_per_sec: f32,
 
     /// Crossover frequencies
@@ -320,8 +328,8 @@ impl Default for WaveformFilterConfig {
 
 #[derive(Debug)]
 pub struct WaveformFilter {
-    pending_samples_count: f32,
-    samples_per_bin: f32,
+    pending_samples_count: f64,
+    samples_per_bin: f64,
     filter_bank: ThreeBandFilterBank,
     filtered_accumulator: FilteredWaveformBinAccumulator,
 }
@@ -345,8 +353,12 @@ impl WaveformFilter {
         if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
             return Err(WaveformFilterConfigError::InvalidSampleRate);
         }
+        if !bins_per_sec.is_finite() || bins_per_sec <= 0.0 {
+            return Err(WaveformFilterConfigError::InvalidBinsPerSec);
+        }
         filter_freqs.validate(sample_rate_hz)?;
-        let samples_per_bin = (sample_rate_hz / bins_per_sec).max(MIN_SAMPLES_PER_BIN);
+        let samples_per_bin =
+            (f64::from(sample_rate_hz) / f64::from(bins_per_sec)).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {
             pending_samples_count: 0.0,
             samples_per_bin,
@@ -452,6 +464,19 @@ mod tests {
     }
 
     #[test]
+    fn reject_invalid_bins_per_sec() {
+        for bins_per_sec in [0.0, -1.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                new_err(WaveformFilterConfig {
+                    bins_per_sec,
+                    ..Default::default()
+                }),
+                WaveformFilterConfigError::InvalidBinsPerSec
+            );
+        }
+    }
+
+    #[test]
     fn reject_invalid_filter_freqs() {
         const DEFAULT: ThreeBandFilterFreqConfig = ThreeBandFilterFreqConfig::DEFAULT;
         for filter_freqs in [
@@ -482,5 +507,21 @@ mod tests {
                 WaveformFilterConfigError::InvalidFilterFreqs
             );
         }
+    }
+
+    #[test]
+    fn huge_bins_are_completed() {
+        // More samples per bin than `f32` is able to count
+        let mut filter = WaveformFilter::new(WaveformFilterConfig {
+            bins_per_sec: 0.002,
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(filter.samples_per_bin > 16_777_216.0);
+        // Skip ahead instead of adding millions of samples.
+        filter.pending_samples_count = filter.samples_per_bin.floor() - 1.0;
+        assert!(filter.add_sample(0.0).is_none());
+        assert!(filter.add_sample(0.0).is_none());
+        assert!(filter.add_sample(0.0).is_some());
     }
 }
