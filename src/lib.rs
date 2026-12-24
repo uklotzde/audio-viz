@@ -20,3 +20,6 @@ pub use waveform::{
     FilteredWaveformBin, FilteredWaveformVal, PackedFilteredWaveformBin, PackedWaveformBin,
     WaveformBin, WaveformVal,
 };
+
+mod weighting;
+pub use weighting::InputWeighting;

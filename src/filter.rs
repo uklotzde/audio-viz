@@ -5,7 +5,7 @@ use std::fmt;
 
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
-use super::{FilteredWaveformBin, WaveformBin};
+use super::{FilteredWaveformBin, InputWeighting, WaveformBin, weighting::new_weighting_filters};
 
 // Only needed for default initialization.
 const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
@@ -179,6 +179,7 @@ fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
 // cutoff frequencies that are very low compared to the sample rate.
 #[derive(Debug)]
 struct ThreeBandFilterBank {
+    input: Vec<DirectForm2Transposed<f64>>,
     low_lp: [DirectForm2Transposed<f64>; 2],
     mid_bp: [DirectForm2Transposed<f64>; 4],
     high_hp: [DirectForm2Transposed<f64>; 2],
@@ -186,7 +187,11 @@ struct ThreeBandFilterBank {
 
 impl ThreeBandFilterBank {
     /// Both the sample rate and the frequencies must have been validated.
-    fn new(sample_rate_hz: f32, config: &ThreeBandFilterFreqConfig) -> Self {
+    fn new(
+        sample_rate_hz: f32,
+        input_weighting: InputWeighting,
+        config: &ThreeBandFilterFreqConfig,
+    ) -> Self {
         let ThreeBandFilterFreqConfig {
             low_lp_hz,
             low_hp_hz,
@@ -198,33 +203,24 @@ impl ThreeBandFilterBank {
         let high_lp = new_biquad(biquad::Type::LowPass, sample_rate_hz, high_lp_hz);
         let high_hp = new_biquad(biquad::Type::HighPass, sample_rate_hz, high_hp_hz);
         Self {
+            input: new_weighting_filters(input_weighting, f64::from(sample_rate_hz)),
             low_lp: [low_lp, low_lp],
             mid_bp: [low_hp, low_hp, high_lp, high_lp],
             high_hp: [high_hp, high_hp],
         }
     }
 
-    #[expect(
-        clippy::missing_const_for_fn,
-        clippy::unused_self,
-        reason = "TODO: not implemented yet"
-    )]
-    fn shape_input_signal(&mut self, sample: f64) -> f64 {
-        // TODO: Apply filtering to shape the input signal according to the
-        // ISO 226:2003 equal-loudness-level contour at 40 phons (A-weighting).
-        sample
-    }
-
     fn run(&mut self, sample: f32) -> FilteredSample {
         // A single non-finite sample would permanently corrupt the state of
         // the recursive filters. Replace it with silence.
         let sample = if sample.is_finite() { sample } else { 0.0 };
-        let all = self.shape_input_signal(f64::from(sample));
         let Self {
+            input,
             low_lp,
             mid_bp,
             high_hp,
         } = self;
+        let all = run_cascade(input, f64::from(sample));
         let low = run_cascade(low_lp, all);
         let mid = run_cascade(mid_bp, all);
         let high = run_cascade(high_hp, all);
@@ -339,6 +335,11 @@ pub struct WaveformFilterConfig {
     /// [`WaveformFilter::bins_per_sec()`] for positioning bins in time.
     pub bins_per_sec: f32,
 
+    /// Shaping of the input signal before splitting it into bands
+    ///
+    /// Affects all values, including those of the unfiltered signal.
+    pub input_weighting: InputWeighting,
+
     /// Crossover frequencies
     pub filter_freqs: ThreeBandFilterFreqConfig,
 }
@@ -347,6 +348,7 @@ impl WaveformFilterConfig {
     pub const DEFAULT: Self = Self {
         sample_rate_hz: DEFAULT_SAMPLE_RATE_HZ,
         bins_per_sec: DEFAULT_BINS_PER_SEC,
+        input_weighting: InputWeighting::Flat,
         filter_freqs: ThreeBandFilterFreqConfig::DEFAULT,
     };
 }
@@ -380,6 +382,7 @@ impl WaveformFilter {
         let WaveformFilterConfig {
             sample_rate_hz,
             bins_per_sec,
+            input_weighting,
             filter_freqs,
         } = config;
         if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
@@ -395,7 +398,7 @@ impl WaveformFilter {
             sample_rate_hz,
             pending_samples_count: 0.0,
             samples_per_bin,
-            filter_bank: ThreeBandFilterBank::new(sample_rate_hz, &filter_freqs),
+            filter_bank: ThreeBandFilterBank::new(sample_rate_hz, input_weighting, &filter_freqs),
             filtered_accumulator: Default::default(),
         })
     }
@@ -494,16 +497,21 @@ mod tests {
 
     #[test]
     fn filter_state_decays_to_zero_without_subnormals() {
-        let mut filter_bank =
-            ThreeBandFilterBank::new(DEFAULT_SAMPLE_RATE_HZ, &ThreeBandFilterFreqConfig::DEFAULT);
+        let mut filter_bank = ThreeBandFilterBank::new(
+            DEFAULT_SAMPLE_RATE_HZ,
+            InputWeighting::A,
+            &ThreeBandFilterFreqConfig::DEFAULT,
+        );
         let states = |filter_bank: &ThreeBandFilterBank| {
             let ThreeBandFilterBank {
+                input,
                 low_lp,
                 mid_bp,
                 high_hp,
             } = filter_bank;
-            low_lp
+            input
                 .iter()
+                .chain(low_lp)
                 .chain(mid_bp)
                 .chain(high_hp)
                 .flat_map(|filter| [filter.s1, filter.s2])
@@ -587,6 +595,23 @@ mod tests {
         .unwrap();
         let bins = collect_bins(filter, sine(freq_hz));
         bins[bins.len() / 2].peak()
+    }
+
+    #[test]
+    fn a_weighting_attenuates_bass() {
+        let filter = WaveformFilter::new(WaveformFilterConfig {
+            input_weighting: InputWeighting::A,
+            ..Default::default()
+        })
+        .unwrap();
+        let samples = sine(50.0)
+            .zip(sine(1000.0))
+            .map(|(a, b)| f32::midpoint(a, b));
+        let bins = collect_bins(filter, samples);
+        let peak = FilteredWaveformBin::merge(&bins[bins.len() / 2..]).peak();
+        assert!(peak.low < 0.02, "{}", peak.low);
+        assert!(peak.mid > 0.4, "{}", peak.mid);
+        assert!(peak.all < 0.55, "{}", peak.all);
     }
 
     #[test]

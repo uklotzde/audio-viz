@@ -12,6 +12,7 @@
 Tooling for colorful audio waveform visualization.
 
 - Analyzes streams of audio samples, divided into windows.
+- Optional A-weighting for approximating the perceived loudness.
 - The results of filtered peak and energy values are stored in one _bin_ per window.
 - Each _bin_ is sufficient for calculating
   - Peak
