@@ -98,6 +98,27 @@ pub struct SpectralColorConfig {
     /// The number of adjacent values on each side for blending colors
     ///
     /// Disable blending with 0.
+    ///
+    /// The default value of 4 is intended for displaying one value per column
+    /// with the default of 150 bins per second. It then covers about 27 ms on
+    /// each side:
+    ///
+    /// - Long enough to smooth the variations of the low band. A single bin
+    ///   covers only 6.7 ms, but half a period of a 40 Hz tone takes 12.5 ms.
+    /// - Short enough to separate the colors of successive notes, e.g. of a kick
+    ///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
+    ///
+    /// The radius is a number of values and not a duration. Scale it
+    /// proportionally to cover the same duration with a different number of
+    /// [bins per second](crate::WaveformFilterConfig::bins_per_sec):
+    ///
+    /// `blend_radius = round(4 * bins_per_sec / 150)`
+    ///
+    /// For example, use 8 for 300 bins per second and 2 for 75 bins per second.
+    /// If the number of bins is reduced before calculating colors, then use the
+    /// resulting number of values per second instead. The result is 0 for an
+    /// overview of a whole track, where each value already covers a longer
+    /// duration. Blending is then only a matter of taste.
     pub blend_radius: usize,
 
     /// How much of the white component is removed in the range `0..=1`
@@ -115,7 +136,8 @@ impl SpectralColorConfig {
     pub const DEFAULT: Self = Self {
         palette: SpectralPalette::SOFT,
         gains: SpectralGains::UNITY,
-        blend_radius: 12,
+        // About 27 ms on each side for 150 bins per second, see above.
+        blend_radius: 4,
         white_reduction: 0.8,
         brightness: 1.0,
     };
@@ -160,7 +182,7 @@ pub fn blended_spectral_colors(
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     // Explicit SIMD is not needed here and for blending below: The input has only
     // one value per displayed column. Even 9000 values take only about 1 ms with
-    // the default radius, more than half of it for everything except blending.
+    // a radius of 12, more than half of it for everything except blending.
     //
     // Uses `f64`, because the weighted sum of huge values would overflow `f32`.
     let weighted_colors = vals
@@ -409,7 +431,11 @@ mod tests {
     fn adjacent_colors_are_blended() {
         let mut vals = vec![val(0.5, 0.0, 0.0); 20];
         vals.extend([val(0.0, 0.0, 0.5); 20]);
-        let colors = blended_spectral_colors(&vals, &Default::default())
+        let config = SpectralColorConfig {
+            blend_radius: 12,
+            ..Default::default()
+        };
+        let colors = blended_spectral_colors(&vals, &config)
             .into_iter()
             .map(Option::unwrap)
             .collect::<Vec<_>>();
