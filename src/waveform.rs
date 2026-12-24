@@ -68,10 +68,7 @@ impl FilteredWaveformVal {
         if denom == 0.0 {
             return (0.0, 0.0, 0.0);
         }
-        let red = low / denom;
-        let green = mid / denom;
-        let blue = high / denom;
-        (red, green, blue)
+        [low, mid, high].map(|band| band / denom).into()
     }
 
     /// Squared values of the low, mid, and high band, relative to the strongest band
@@ -360,7 +357,7 @@ pub(crate) mod tests {
                 mid: bin,
                 high: bin,
             };
-            assert!((bin.spectral_flatness() - 1.0).abs() < 1e-6);
+            assert_near(bin.spectral_flatness(), 1.0);
         }
     }
 }

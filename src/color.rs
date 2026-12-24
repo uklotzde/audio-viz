@@ -134,9 +134,8 @@ pub fn blended_spectral_colors(
                 }
             }
             let saturated = saturate(sum, white_reduction.clamp(0.0, 1.0))?;
-            let [red, green, blue] =
-                saturated.map(|component| srgb_from_linear(component) * brightness);
-            Some((red, green, blue))
+            let color = saturated.map(|component| srgb_from_linear(component) * brightness);
+            Some(color.into())
         })
         .collect()
 }
@@ -177,8 +176,8 @@ fn saturate(color: [f64; 3], white_reduction: f32) -> Option<[f32; 3]> {
 }
 
 /// <https://en.wikipedia.org/wiki/SRGB>
-fn linear_from_srgb((red, green, blue): (f32, f32, f32)) -> [f32; 3] {
-    [red, green, blue].map(|component| {
+fn linear_from_srgb(color: (f32, f32, f32)) -> [f32; 3] {
+    <[f32; 3]>::from(color).map(|component| {
         if component <= 0.040_45 {
             component / 12.92
         } else {

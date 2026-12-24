@@ -14,15 +14,15 @@ const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
 
 // Only needed for default initialization.
 //
-// Adopted from [Superpowered](https://docs.superpowered.com/reference/latest/analyzer>)
-// which uses a resolution of 150 points/sec resolution.
+// Adopted from [Superpowered](https://docs.superpowered.com/reference/latest/analyzer)
+// which uses a resolution of 150 points/sec.
 const DEFAULT_BINS_PER_SEC: f32 = 150.0;
 
 const MIN_SAMPLES_PER_BIN: f64 = 64.0;
 
 // Rekordbox bands: ~200/2000 Hz
 // Superpowered bands: 200/1600 Hz
-// [Superpowered](https://docs.superpowered.com/reference/latest/analyzer>)
+// [Superpowered](https://docs.superpowered.com/reference/latest/analyzer)
 
 /// Crossover low/mid (low pass)
 const DEFAULT_LOW_LP_FILTER_HZ: f32 = 200.0;
@@ -499,7 +499,7 @@ impl WaveformFilter {
 
 #[cfg(test)]
 mod tests {
-    use crate::{FilteredWaveformVal, normalize_bins};
+    use crate::{FilteredWaveformVal, normalize_bins, waveform::tests::assert_near};
 
     use super::*;
 
@@ -608,7 +608,7 @@ mod tests {
         let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(882);
         for bin in collect_bins(WaveformFilter::default(), samples) {
             assert_eq!(bin.all.peak, MAX_SAMPLE_LEVEL);
-            assert!((bin.all.energy - MAX_SAMPLE_LEVEL * std::f32::consts::SQRT_2).abs() < 1e-6);
+            assert_near(bin.all.energy, MAX_SAMPLE_LEVEL * std::f32::consts::SQRT_2);
             for WaveformBin { peak, energy } in bin.into_array() {
                 assert!(peak.is_finite());
                 assert!(energy.is_finite());
@@ -637,7 +637,7 @@ mod tests {
         let samples = [1.5, -1.5].into_iter().cycle().take(882);
         for bin in collect_bins(WaveformFilter::default(), samples) {
             assert_eq!(bin.all.peak, 1.5);
-            assert!((bin.all.energy - 1.5 * std::f32::consts::SQRT_2).abs() < 1e-6);
+            assert_near(bin.all.energy, 1.5 * std::f32::consts::SQRT_2);
         }
     }
 
@@ -699,8 +699,8 @@ mod tests {
         assert_eq!(mono.len(), stereo.len());
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
-            assert!((mono.all.energy - stereo.all.energy).abs() < 1e-6);
-            assert!((mono.low.energy - stereo.low.energy).abs() < 1e-6);
+            assert_near(mono.all.energy, stereo.all.energy);
+            assert_near(mono.low.energy, stereo.low.energy);
         }
     }
 
@@ -726,7 +726,7 @@ mod tests {
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
             let expected = mono.all.energy * std::f32::consts::FRAC_1_SQRT_2;
-            assert!((stereo.all.energy - expected).abs() < 1e-6);
+            assert_near(stereo.all.energy, expected);
         }
     }
 
@@ -779,7 +779,7 @@ mod tests {
         };
         assert_eq!(last.all.peak, first.all.peak);
         let expected = first.all.energy / 294f32.sqrt();
-        assert!((last.all.energy - expected).abs() < 1e-6);
+        assert_near(last.all.energy, expected);
     }
 
     #[test]
@@ -822,19 +822,19 @@ mod tests {
                 freq_hz,
             )
         };
-        let assert_near = |actual: f32, expected: f32| {
+        let assert_roughly = |actual: f32, expected: f32| {
             assert!((actual - expected).abs() < 0.01, "{actual} <> {expected}");
         };
         // -6 dB at the crossover frequencies
-        assert_near(peak(LOW_MID_HZ).low, 0.5);
-        assert_near(peak(LOW_MID_HZ).mid, 0.5);
-        assert_near(peak(MID_HIGH_HZ).mid, 0.5);
-        assert_near(peak(MID_HIGH_HZ).high, 0.5);
+        assert_roughly(peak(LOW_MID_HZ).low, 0.5);
+        assert_roughly(peak(LOW_MID_HZ).mid, 0.5);
+        assert_roughly(peak(MID_HIGH_HZ).mid, 0.5);
+        assert_roughly(peak(MID_HIGH_HZ).high, 0.5);
         // 4th order: 1 / (1 + 2^4) at a distance of one octave
-        assert_near(peak(LOW_MID_HZ / 2.0).mid, 1.0 / 17.0);
-        assert_near(peak(LOW_MID_HZ * 2.0).low, 1.0 / 17.0);
-        assert_near(peak(MID_HIGH_HZ / 2.0).high, 1.0 / 17.0);
-        assert_near(peak(MID_HIGH_HZ * 2.0).mid, 1.0 / 17.0);
+        assert_roughly(peak(LOW_MID_HZ / 2.0).mid, 1.0 / 17.0);
+        assert_roughly(peak(LOW_MID_HZ * 2.0).low, 1.0 / 17.0);
+        assert_roughly(peak(MID_HIGH_HZ / 2.0).high, 1.0 / 17.0);
+        assert_roughly(peak(MID_HIGH_HZ * 2.0).mid, 1.0 / 17.0);
     }
 
     #[test]
