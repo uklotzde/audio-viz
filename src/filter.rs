@@ -65,7 +65,7 @@ impl ThreeBandFilterFreqConfig {
         high_hp_hz: DEFAULT_HIGH_HP_FILTER_HZ,
     };
 
-    fn validate(&self, sample_rate_hz: f32) -> Result<(), WaveformFilterConfigError> {
+    fn validate(&self) -> Result<(), WaveformFilterConfigError> {
         let Self {
             low_lp_hz,
             low_hp_hz,
@@ -81,11 +81,12 @@ impl ThreeBandFilterFreqConfig {
         if !valid {
             return Err(WaveformFilterConfigError::InvalidFilterFreqs);
         }
-        // `high_lp_hz` is the highest of all frequencies.
-        if high_lp_hz >= sample_rate_hz / 2.0 {
-            return Err(WaveformFilterConfigError::SampleRateTooLow);
-        }
         Ok(())
+    }
+
+    /// Highest of all frequencies, if valid
+    const fn max_freq_hz(&self) -> f32 {
+        self.high_lp_hz
     }
 }
 
@@ -357,6 +358,27 @@ impl WaveformFilterConfig {
         input_weighting: InputWeighting::Flat,
         filter_freqs: ThreeBandFilterFreqConfig::DEFAULT,
     };
+
+    fn validate(&self) -> Result<(), WaveformFilterConfigError> {
+        let Self {
+            sample_rate_hz,
+            bins_per_sec,
+            input_weighting,
+            filter_freqs,
+        } = self;
+        if !sample_rate_hz.is_finite() || *sample_rate_hz <= 0.0 {
+            return Err(WaveformFilterConfigError::InvalidSampleRate);
+        }
+        if !bins_per_sec.is_finite() || *bins_per_sec <= 0.0 {
+            return Err(WaveformFilterConfigError::InvalidBinsPerSec);
+        }
+        filter_freqs.validate()?;
+        let max_freq_hz = f64::from(filter_freqs.max_freq_hz()).max(input_weighting.max_freq_hz());
+        if max_freq_hz >= f64::from(*sample_rate_hz) / 2.0 {
+            return Err(WaveformFilterConfigError::SampleRateTooLow);
+        }
+        Ok(())
+    }
 }
 
 impl Default for WaveformFilterConfig {
@@ -388,25 +410,13 @@ impl WaveformFilter {
     ///
     /// Returns an error if the configuration is invalid.
     pub fn new(config: WaveformFilterConfig) -> Result<Self, WaveformFilterConfigError> {
+        config.validate()?;
         let WaveformFilterConfig {
             sample_rate_hz,
             bins_per_sec,
             input_weighting,
             filter_freqs,
         } = config;
-        if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
-            return Err(WaveformFilterConfigError::InvalidSampleRate);
-        }
-        if !bins_per_sec.is_finite() || bins_per_sec <= 0.0 {
-            return Err(WaveformFilterConfigError::InvalidBinsPerSec);
-        }
-        filter_freqs.validate(sample_rate_hz)?;
-        if input_weighting
-            .max_freq_hz()
-            .is_some_and(|freq_hz| freq_hz >= f64::from(sample_rate_hz) / 2.0)
-        {
-            return Err(WaveformFilterConfigError::SampleRateTooLow);
-        }
         let samples_per_bin =
             (f64::from(sample_rate_hz) / f64::from(bins_per_sec)).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {

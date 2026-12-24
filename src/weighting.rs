@@ -34,11 +34,13 @@ pub enum InputWeighting {
 
 impl InputWeighting {
     /// Highest frequency that must be lower than half the sample rate
-    pub(crate) const fn max_freq_hz(self) -> Option<f64> {
+    ///
+    /// 0 if there is no such restriction.
+    pub(crate) const fn max_freq_hz(self) -> f64 {
         match self {
-            Self::Flat => None,
+            Self::Flat => 0.0,
             // Higher than all poles that are not omitted for low sample rates
-            Self::A => Some(REFERENCE_HZ),
+            Self::A => REFERENCE_HZ,
         }
     }
 }
