@@ -306,6 +306,10 @@ pub struct WaveformFilterConfig {
     /// Requested number of bins per second
     ///
     /// Must be finite and positive.
+    ///
+    /// Each bin covers at least 64 samples. The effective number of bins per
+    /// second is lower than requested if the sample rate is too low. Use
+    /// [`WaveformFilter::bins_per_sec()`] for positioning bins in time.
     pub bins_per_sec: f32,
 
     /// Crossover frequencies
@@ -328,6 +332,7 @@ impl Default for WaveformFilterConfig {
 
 #[derive(Debug)]
 pub struct WaveformFilter {
+    sample_rate_hz: f32,
     pending_samples_count: f64,
     samples_per_bin: f64,
     filter_bank: ThreeBandFilterBank,
@@ -360,11 +365,29 @@ impl WaveformFilter {
         let samples_per_bin =
             (f64::from(sample_rate_hz) / f64::from(bins_per_sec)).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {
+            sample_rate_hz,
             pending_samples_count: 0.0,
             samples_per_bin,
             filter_bank: ThreeBandFilterBank::new(sample_rate_hz, &filter_freqs),
             filtered_accumulator: Default::default(),
         })
+    }
+
+    /// Effective, average number of samples per bin
+    ///
+    /// Not necessarily an integer. The number of samples in individual bins
+    /// may vary accordingly.
+    #[must_use]
+    pub const fn samples_per_bin(&self) -> f64 {
+        self.samples_per_bin
+    }
+
+    /// Effective, average number of bins per second
+    ///
+    /// Might be lower than the requested [`WaveformFilterConfig::bins_per_sec`].
+    #[must_use]
+    pub fn bins_per_sec(&self) -> f64 {
+        f64::from(self.sample_rate_hz) / self.samples_per_bin
     }
 
     fn finish_bin(&mut self) -> Option<FilteredWaveformBin> {
@@ -507,6 +530,26 @@ mod tests {
                 WaveformFilterConfigError::InvalidFilterFreqs
             );
         }
+    }
+
+    #[test]
+    fn effective_bins_per_sec() {
+        let filter = WaveformFilter::default();
+        assert_eq!(filter.samples_per_bin(), 294.0);
+        assert_eq!(filter.bins_per_sec(), 150.0);
+
+        // Limited by the minimum number of samples per bin
+        let filter = WaveformFilter::new(WaveformFilterConfig {
+            sample_rate_hz: 8000.0,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(filter.samples_per_bin(), 64.0);
+        assert_eq!(filter.bins_per_sec(), 125.0);
+        assert_eq!(
+            collect_bins(filter, std::iter::repeat_n(0.0, 8000)).len(),
+            125
+        );
     }
 
     #[test]
