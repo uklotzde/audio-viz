@@ -130,6 +130,11 @@ impl FilteredWaveformBin {
         }
     }
 
+    /// Flatness of the power spectrum in the range `0..=1`
+    ///
+    /// The ratio of the geometric and the arithmetic mean of the power in each
+    /// band, i.e. of the squared energy values.
+    ///
     /// <https://en.wikipedia.org/wiki/Spectral_flatness>
     #[must_use]
     pub fn spectral_flatness(&self) -> f32 {
@@ -139,13 +144,15 @@ impl FilteredWaveformBin {
             mid,
             high,
         } = self.energy();
-        let arithmetic_mean = (low + mid + high) / 3.0;
-        if arithmetic_mean == 0.0 {
+        let max = low.max(mid).max(high);
+        if max == 0.0 {
             // Perfectly flat spectrum.
             return 1.0;
         }
-        debug_assert!(arithmetic_mean > 0.0);
-        // The product of tiny values would underflow.
+        debug_assert!(max > 0.0);
+        // Scale by the maximum first, because squaring tiny values would underflow.
+        let [low, mid, high] = [low, mid, high].map(|energy| (energy / max).powi(2));
+        let arithmetic_mean = (low + mid + high) / 3.0;
         let geometric_mean = low.cbrt() * mid.cbrt() * high.cbrt();
         debug_assert!(geometric_mean >= 0.0);
         geometric_mean / arithmetic_mean
@@ -334,6 +341,30 @@ mod tests {
             FilteredWaveformBin::merge(&[]),
             FilteredWaveformBin::default()
         );
+    }
+
+    #[test]
+    fn spectral_flatness_of_power() {
+        // Independent of the scale, even for tiny values
+        for scale in [1.0, 1e-3, 1e-30] {
+            let bin = |energy: f32| WaveformBin {
+                peak: 0.0,
+                energy: energy * scale,
+            };
+            let flatness = |low, mid, high| {
+                FilteredWaveformBin {
+                    all: bin(1.0),
+                    low: bin(low),
+                    mid: bin(mid),
+                    high: bin(high),
+                }
+                .spectral_flatness()
+            };
+            // cbrt(1 * 0.01 * 0.01) / ((1 + 0.01 + 0.01) / 3)
+            assert!((flatness(1.0, 0.1, 0.1) - 0.136_516).abs() < 1e-5);
+            assert!((flatness(0.1, 0.1, 1.0) - 0.136_516).abs() < 1e-5);
+            assert_eq!(flatness(1.0, 0.5, 0.0), 0.0);
+        }
     }
 
     #[test]
