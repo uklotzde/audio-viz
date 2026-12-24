@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F32};
+use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
 use super::{FilteredWaveformBin, WaveformBin, WaveformVal};
 
@@ -130,24 +130,27 @@ impl fmt::Display for WaveformFilterConfigError {
 impl std::error::Error for WaveformFilterConfigError {}
 
 fn new_biquad(
-    filter_type: biquad::Type<f32>,
+    filter_type: biquad::Type<f64>,
     sample_rate_hz: f32,
     cutoff_hz: f32,
-) -> DirectForm2Transposed<f32> {
-    let fs = Hertz::<f32>::from_hz(sample_rate_hz).expect("validated sample rate");
-    let f0 = Hertz::<f32>::from_hz(cutoff_hz).expect("validated frequency");
-    let coefficients = Coefficients::from_params(filter_type, fs, f0, Q_BUTTERWORTH_F32)
+) -> DirectForm2Transposed<f64> {
+    let fs = Hertz::<f64>::from_hz(sample_rate_hz).expect("validated sample rate");
+    let f0 = Hertz::<f64>::from_hz(cutoff_hz).expect("validated frequency");
+    let coefficients = Coefficients::from_params(filter_type, fs, f0, Q_BUTTERWORTH_F64)
         .expect("validated params");
     DirectForm2Transposed::new(coefficients)
 }
 
 // 3-band crossover using 4th-order Linkwitz-Riley (LR4) LP/HP filters (2 cascaded 2nd-order Butterworth)
 // and two 2nd-order Butterworth LP/HP filters for the mid band.
+//
+// Uses `f64`, because the precision of `f32` coefficients is insufficient for
+// cutoff frequencies that are very low compared to the sample rate.
 #[derive(Debug)]
 struct ThreeBandFilterBank {
-    low_lp: [DirectForm2Transposed<f32>; 2],
-    mid_bp: [DirectForm2Transposed<f32>; 2],
-    high_hp: [DirectForm2Transposed<f32>; 2],
+    low_lp: [DirectForm2Transposed<f64>; 2],
+    mid_bp: [DirectForm2Transposed<f64>; 2],
+    high_hp: [DirectForm2Transposed<f64>; 2],
 }
 
 impl ThreeBandFilterBank {
@@ -175,7 +178,7 @@ impl ThreeBandFilterBank {
         clippy::unused_self,
         reason = "TODO: not implemented yet"
     )]
-    fn shape_input_signal(&mut self, sample: f32) -> f32 {
+    fn shape_input_signal(&mut self, sample: f64) -> f64 {
         // TODO: Apply filtering to shape the input signal according to the
         // ISO 226:2003 equal-loudness-level contour at 40 phons (A-weighting).
         sample
@@ -185,7 +188,7 @@ impl ThreeBandFilterBank {
         // A single non-finite sample would permanently corrupt the state of
         // the recursive filters. Replace it with silence.
         let sample = if sample.is_finite() { sample } else { 0.0 };
-        let all = self.shape_input_signal(sample);
+        let all = self.shape_input_signal(f64::from(sample));
         let Self {
             low_lp,
             mid_bp,
@@ -211,23 +214,22 @@ impl ThreeBandFilterBank {
 
 #[derive(Debug, Default)]
 struct WaveformBinAccumulator {
-    peak: f32,
+    peak: f64,
     rms_sum: f64,
 }
 
 #[derive(Debug)]
 struct FilteredSample {
-    all: f32,
-    low: f32,
-    mid: f32,
-    high: f32,
+    all: f64,
+    low: f64,
+    mid: f64,
+    high: f64,
 }
 
 impl WaveformBinAccumulator {
-    fn add_sample(&mut self, sample: f32) {
-        let sample_f64 = f64::from(sample);
+    fn add_sample(&mut self, sample: f64) {
         self.peak = self.peak.max(sample.abs());
-        self.rms_sum += sample_f64 * sample_f64;
+        self.rms_sum += sample * sample;
     }
 
     fn finish(self, rms_div: f64) -> WaveformBin {
@@ -240,7 +242,7 @@ impl WaveformBinAccumulator {
         let energy = ((rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation)]
         WaveformBin {
-            peak: WaveformVal::from_f32(peak),
+            peak: WaveformVal::from_f32(peak.min(1.0) as f32),
             energy: WaveformVal::from_f32(energy as f32),
         }
     }
@@ -456,6 +458,15 @@ mod tests {
     }
 
     #[test]
+    fn extreme_samples_are_clamped() {
+        let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(1000);
+        for bin in collect_bins(WaveformFilter::default(), samples) {
+            assert_eq!(bin.all.peak, WaveformVal(u8::MAX));
+            assert_eq!(bin.all.energy, WaveformVal(u8::MAX));
+        }
+    }
+
+    #[test]
     fn reject_invalid_sample_rate() {
         for sample_rate_hz in [0.0, -44_100.0, f32::NAN, f32::INFINITY] {
             assert_eq!(
@@ -566,5 +577,24 @@ mod tests {
         assert!(filter.add_sample(0.0).is_none());
         assert!(filter.add_sample(0.0).is_none());
         assert!(filter.add_sample(0.0).is_some());
+    }
+
+    #[test]
+    fn low_band_level_with_low_cutoff_and_high_sample_rate() {
+        let filter = WaveformFilter::new(WaveformFilterConfig {
+            sample_rate_hz: 192_000.0,
+            filter_freqs: ThreeBandFilterFreqConfig {
+                low_lp_hz: 20.0,
+                low_hp_hz: 20.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .unwrap();
+        // The low pass filter must settle to unity gain for a constant signal.
+        let bins = collect_bins(filter, std::iter::repeat_n(0.25, 192_000));
+        let bin = bins.last().unwrap();
+        assert!(bin.low.peak.0.abs_diff(bin.all.peak.0) <= 1);
+        assert!(bin.low.energy.0.abs_diff(bin.all.energy.0) <= 1);
     }
 }
