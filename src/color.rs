@@ -3,7 +3,7 @@
 
 //! Pleasant colors for displaying waveforms.
 
-use super::{FilteredWaveformVal, ThreeBandFilterFreqConfig};
+use super::{FilteredWaveformVal, ThreeBandFilterFreqConfig, WaveformFilterConfig};
 
 /// The color of each frequency band
 ///
@@ -42,6 +42,16 @@ impl Default for SpectralPalette {
 /// See also: [`SpectralGains::for_crossovers()`]
 const MUSIC_MIN_FREQ_HZ: f32 = 30.0;
 const MUSIC_MAX_FREQ_HZ: f32 = 16_000.0;
+
+/// The duration that is covered by blending colors on each side
+///
+/// About 27 ms, i.e. 4 values for 150 values per second:
+///
+/// - Long enough to smooth the variations of the low band. A single bin
+///   covers only 6.7 ms, but half a period of a 40 Hz tone takes 12.5 ms.
+/// - Short enough to separate the colors of successive notes, e.g. of a kick
+///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
+const BLEND_SECS: f32 = 4.0 / 150.0;
 
 /// The gain of each frequency band for mixing colors
 ///
@@ -152,25 +162,8 @@ pub struct SpectralColorConfig {
     /// Disable blending with 0.
     ///
     /// The default value of 4 is intended for displaying one value per column
-    /// with the default of 150 bins per second. It then covers about 27 ms on
-    /// each side:
-    ///
-    /// - Long enough to smooth the variations of the low band. A single bin
-    ///   covers only 6.7 ms, but half a period of a 40 Hz tone takes 12.5 ms.
-    /// - Short enough to separate the colors of successive notes, e.g. of a kick
-    ///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
-    ///
-    /// The radius is a number of values and not a duration. Scale it
-    /// proportionally to cover the same duration with a different number of
-    /// [bins per second](crate::WaveformFilterConfig::bins_per_sec):
-    ///
-    /// `blend_radius = round(4 * bins_per_sec / 150)`
-    ///
-    /// For example, use 8 for 300 bins per second and 2 for 75 bins per second.
-    /// If the number of bins is reduced before calculating colors, then use the
-    /// resulting number of values per second instead. The result is 0 for an
-    /// overview of a whole track, where each value already covers a longer
-    /// duration. Blending is then only a matter of taste.
+    /// with the default of 150 bins per second. Use [`Self::blend_radius_for()`]
+    /// for other resolutions.
     pub blend_radius: usize,
 
     /// How much of the white component is removed in the range `0..=1`
@@ -188,11 +181,36 @@ impl SpectralColorConfig {
     pub const DEFAULT: Self = Self {
         palette: SpectralPalette::SOFT,
         gains: SpectralGains::MUSIC,
-        // About 27 ms on each side for 150 bins per second, see above.
-        blend_radius: 4,
+        blend_radius: Self::blend_radius_for(WaveformFilterConfig::DEFAULT.bins_per_sec),
         white_reduction: 0.8,
         brightness: 1.0,
     };
+
+    /// Calculate the [`Self::blend_radius`] for a different resolution
+    ///
+    /// The radius is a number of values and not a duration. The result covers
+    /// about 27 ms on each side, independent of the resolution. This smooths the
+    /// variations of the low band, but still separates the colors of successive
+    /// notes.
+    ///
+    /// Pass the number of values per second that are used for calculating colors:
+    ///
+    /// - One value per bin: [`WaveformFilter::bins_per_sec()`](crate::WaveformFilter::bins_per_sec)
+    /// - Reduced number of bins, e.g. by [`downsample_bins()`](crate::downsample_bins):
+    ///   The number of values divided by their total duration in seconds
+    ///
+    /// Returns 0 for less than about 19 values per second, e.g. for an overview
+    /// of a whole track, where each value already covers a longer duration.
+    /// Blending is then only a matter of taste. Also returns 0 for invalid, i.e.
+    /// negative or NaN values.
+    #[must_use]
+    pub const fn blend_radius_for(vals_per_sec: f32) -> usize {
+        // The cast saturates and converts NaN to 0.
+        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        {
+            (vals_per_sec * BLEND_SECS).round() as usize
+        }
+    }
 }
 
 impl Default for SpectralColorConfig {
@@ -585,6 +603,28 @@ mod tests {
         let colors = blended_spectral_colors(&vals, &config);
         assert_near(colors[0], low);
         assert_near(colors[39], high);
+    }
+
+    #[test]
+    fn blend_radius_for_resolution() {
+        assert_eq!(SpectralColorConfig::DEFAULT.blend_radius, 4);
+        for (vals_per_sec, expected) in [
+            (300.0, 8),
+            (150.0, 4),
+            (75.0, 2),
+            (19.0, 1),
+            (18.0, 0),
+            (0.0, 0),
+            (-150.0, 0),
+            (f32::NAN, 0),
+            (f32::INFINITY, usize::MAX),
+        ] {
+            assert_eq!(
+                SpectralColorConfig::blend_radius_for(vals_per_sec),
+                expected,
+                "{vals_per_sec}"
+            );
+        }
     }
 
     #[test]
