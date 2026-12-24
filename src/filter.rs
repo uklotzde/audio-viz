@@ -719,28 +719,13 @@ mod tests {
 
     #[test]
     fn default_bands_separate_frequencies() {
-        let peak = |freq_hz| sine_peak(ThreeBandFilterFreqConfig::DEFAULT, freq_hz);
-        let FilteredWaveformVal {
-            all,
-            low,
-            mid,
-            high,
-        } = peak(50.0);
-        assert!(all > 0.99 && low > 0.99 && mid < 0.02 && high < 0.001);
-        let FilteredWaveformVal {
-            all,
-            low,
-            mid,
-            high,
-        } = peak(500.0);
-        assert!(all > 0.99 && low < 0.03 && mid > 0.95 && high < 0.04);
-        let FilteredWaveformVal {
-            all,
-            low,
-            mid,
-            high,
-        } = peak(8000.0);
-        assert!(all > 0.99 && low < 0.001 && mid < 0.01 && high > 0.99);
+        let peak_at = |freq_hz| sine_peak(ThreeBandFilterFreqConfig::DEFAULT, freq_hz);
+        let peak = peak_at(50.0);
+        assert!(peak.all > 0.99 && peak.low > 0.99 && peak.mid < 0.02 && peak.high < 0.001);
+        let peak = peak_at(500.0);
+        assert!(peak.all > 0.99 && peak.low < 0.03 && peak.mid > 0.95 && peak.high < 0.04);
+        let peak = peak_at(8000.0);
+        assert!(peak.all > 0.99 && peak.low < 0.001 && peak.mid < 0.01 && peak.high > 0.99);
     }
 
     #[test]

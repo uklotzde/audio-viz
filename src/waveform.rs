@@ -272,8 +272,26 @@ impl From<PackedFilteredWaveformBin> for FilteredWaveformBin {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::{FilteredWaveformBin, PackedFilteredWaveformBin, WaveformBin, WaveformVal};
+
+    /// A bin with different values in each band
+    pub(crate) fn scaled_bin(peak: f32, energy: f32) -> FilteredWaveformBin {
+        let scaled = |factor| WaveformBin {
+            peak: peak * factor,
+            energy: energy * factor,
+        };
+        FilteredWaveformBin {
+            all: scaled(1.0),
+            low: scaled(0.75),
+            mid: scaled(0.5),
+            high: scaled(0.25),
+        }
+    }
+
+    pub(crate) fn assert_near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1e-6, "{actual} <> {expected}");
+    }
 
     #[test]
     fn waveform_val_from_f32() {
@@ -319,22 +337,11 @@ mod tests {
 
     #[test]
     fn merge_bins() {
-        let bin = |peak: f32, energy: f32| {
-            let scaled = |factor| WaveformBin {
-                peak: peak * factor,
-                energy: energy * factor,
-            };
-            FilteredWaveformBin {
-                all: scaled(1.0),
-                low: scaled(0.75),
-                mid: scaled(0.5),
-                high: scaled(0.25),
-            }
-        };
-        let assert_near = |actual: f32, expected: f32| {
-            assert!((actual - expected).abs() < 1e-6, "{actual} <> {expected}");
-        };
-        let merged = FilteredWaveformBin::merge(&[bin(0.4, 0.3), bin(0.8, 0.1), bin(0.2, 0.0)]);
+        let merged = FilteredWaveformBin::merge(&[
+            scaled_bin(0.4, 0.3),
+            scaled_bin(0.8, 0.1),
+            scaled_bin(0.2, 0.0),
+        ]);
         // sqrt((0.09 + 0.01 + 0.0) / 3)
         let energy = 0.182_574_19;
         for (band, factor) in [
