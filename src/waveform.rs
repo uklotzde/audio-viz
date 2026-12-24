@@ -96,14 +96,23 @@ impl FilteredWaveformVal {
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct WaveformBin {
-    /// Clamped, absolute peak value in the range `0..=1`
+    /// Absolute peak value
+    ///
+    /// Not negative and nominally in the range `0..=1`. Exceeds 1 if the
+    /// signal does, before or after filtering.
     pub peak: f32,
 
-    /// Clamped and scaled RMS value in the range `0..=1`.
+    /// Scaled RMS value
+    ///
+    /// Not negative and nominally in the range `0..=1`, where 1 corresponds to
+    /// a full-scale sine wave. Exceeds 1 for very loud and dense signals.
     pub energy: f32,
 }
 
 /// Peak and energy values of a single window
+///
+/// Values might exceed 1. Either use [`normalize_bins()`](crate::normalize_bins)
+/// or clamp them before displaying.
 pub type FilteredWaveformBin = Bands<WaveformBin>;
 
 impl FilteredWaveformBin {
@@ -208,7 +217,9 @@ impl From<PackedWaveformBin> for WaveformBin {
 
 /// Compact representation of [`FilteredWaveformBin`] for storage
 ///
-/// Only consumes 64 bits. The conversion is lossy.
+/// Only consumes 64 bits. The conversion is lossy and values greater than 1 are
+/// clamped. Use [`normalize_bins()`](crate::normalize_bins) beforehand to
+/// preserve them.
 pub type PackedFilteredWaveformBin = Bands<PackedWaveformBin>;
 
 impl From<FilteredWaveformBin> for PackedFilteredWaveformBin {

@@ -259,13 +259,14 @@ impl WaveformBinAccumulator {
         let Self { peak, rms_sum } = self;
         // For a sinusoidal signal, the peak value equals `SQRT_2` times the
         // RMS. This is a good enough approximation of our expected input
-        // signal and we scale and clamp the RMS accordingly.
-        // In contrast to `min()`, `clamp()` does not turn NaN into 1.0.
-        let energy = ((rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2).clamp(0.0, 1.0);
+        // signal and we scale the RMS accordingly.
+        let energy = (rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2;
+        // Values are not limited to 1, but must remain finite as `f32`.
+        let max = f64::from(f32::MAX);
         #[expect(clippy::cast_possible_truncation)]
         WaveformBin {
-            peak: peak.min(1.0) as f32,
-            energy: energy as f32,
+            peak: peak.min(max) as f32,
+            energy: energy.min(max) as f32,
         }
     }
 }
@@ -579,11 +580,25 @@ mod tests {
     }
 
     #[test]
-    fn extreme_samples_are_clamped() {
+    fn extreme_samples_result_in_finite_values() {
         let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(1000);
         for bin in collect_bins(WaveformFilter::default(), samples) {
-            assert_eq!(bin.all.peak, 1.0);
-            assert_eq!(bin.all.energy, 1.0);
+            assert_eq!(bin.all.peak, f32::MAX);
+            assert_eq!(bin.all.energy, f32::MAX);
+            for WaveformBin { peak, energy } in bin.into_array() {
+                assert!(peak.is_finite());
+                assert!(energy.is_finite());
+            }
+        }
+    }
+
+    #[test]
+    fn loud_signals_are_not_clamped() {
+        // The RMS of a square wave equals its peak.
+        let samples = [1.5, -1.5].into_iter().cycle().take(1000);
+        for bin in collect_bins(WaveformFilter::default(), samples) {
+            assert_eq!(bin.all.peak, 1.5);
+            assert!((bin.all.energy - 1.5 * std::f32::consts::SQRT_2).abs() < 1e-6);
         }
     }
 
@@ -664,12 +679,10 @@ mod tests {
 
     #[test]
     fn single_channel_has_half_the_power() {
-        // The energy of a full-scale signal would be clamped.
-        let samples = || sine(100.0).map(|sample| 0.5 * sample);
-        let mono = collect_bins(WaveformFilter::default(), samples());
+        let mono = collect_bins(WaveformFilter::default(), sine(100.0));
         let stereo = collect_frame_bins(
             WaveformFilter::default(),
-            samples().map(|sample| [sample, 0.0]),
+            sine(100.0).map(|sample| [sample, 0.0]),
         );
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());

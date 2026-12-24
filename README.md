@@ -23,7 +23,8 @@ Tooling for colorful audio waveform visualization.
 - The colors of adjacent _bins_ could be blended smoothly, using a custom palette.
 - Consecutive _bins_ could be merged for a fixed-width overview of a track.
 - The _bins_ of a track could be normalized according to the loudest one.
-- Each _bin_ could be packed into only 64 bits for storage.
+- Each _bin_ could be packed into only 64 bits for storage. Values that exceed 1 are clamped, i.e.
+  normalize loud tracks beforehand.
 
 ## Usage
 
