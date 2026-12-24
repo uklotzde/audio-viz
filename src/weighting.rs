@@ -23,12 +23,12 @@ pub enum InputWeighting {
     ///
     /// Only use this for displaying the perceived loudness. It attenuates low
     /// frequencies strongly, e.g. by 30 dB at 50 Hz. Kicks nearly vanish from
-    /// both the height and the color of the waveform.
+    /// the height of the waveform.
     ///
-    /// The default [`SpectralColorConfig::gains`](crate::SpectralColorConfig::gains)
-    /// amplify high frequencies even more. Replace them with
-    /// [`SpectralGains::UNITY`](crate::SpectralGains::UNITY) or even lower gains
-    /// for the mid and high bands.
+    /// The gains calculated by
+    /// [`SpectralColorConfig::for_filter()`](crate::SpectralColorConfig::for_filter)
+    /// compensate for this, but only for the colors. Kicks also nearly vanish from
+    /// the colors with [`SpectralGains::UNITY`](crate::SpectralGains::UNITY).
     ///
     /// High frequencies are attenuated too much when approaching half the
     /// sample rate.
@@ -46,6 +46,27 @@ impl InputWeighting {
             Self::Flat => 0.0,
             // Higher than all poles that are not omitted for low sample rates
             Self::A => REFERENCE_HZ,
+        }
+    }
+
+    /// Cascaded filter sections, empty if the signal is not affected
+    fn sections(self, sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
+        match self {
+            Self::Flat => vec![],
+            Self::A => a_weighting(sample_rate_hz),
+        }
+    }
+
+    /// The factor by which the power of a frequency in Hz is changed
+    ///
+    /// The sample rate must be valid.
+    pub(crate) fn power_response(self, sample_rate_hz: f64) -> impl Fn(f64) -> f64 {
+        let sections = self.sections(sample_rate_hz);
+        move |freq_hz| {
+            sections
+                .iter()
+                .map(|section| magnitude(section, freq_hz / sample_rate_hz).powi(2))
+                .product()
         }
     }
 }
@@ -66,13 +87,11 @@ pub(crate) fn new_weighting_filters(
     weighting: InputWeighting,
     sample_rate_hz: f64,
 ) -> Vec<DirectForm2Transposed<f64>> {
-    match weighting {
-        InputWeighting::Flat => vec![],
-        InputWeighting::A => a_weighting(sample_rate_hz)
-            .into_iter()
-            .map(DirectForm2Transposed::new)
-            .collect(),
-    }
+    weighting
+        .sections(sample_rate_hz)
+        .into_iter()
+        .map(DirectForm2Transposed::new)
+        .collect()
 }
 
 fn a_weighting(sample_rate_hz: f64) -> Vec<Coefficients<f64>> {
@@ -129,11 +148,7 @@ mod tests {
     use super::*;
 
     fn gain_db(sample_rate_hz: f64, freq_hz: f64) -> f64 {
-        20.0 * a_weighting(sample_rate_hz)
-            .iter()
-            .map(|section| magnitude(section, freq_hz / sample_rate_hz))
-            .product::<f64>()
-            .log10()
+        10.0 * InputWeighting::A.power_response(sample_rate_hz)(freq_hz).log10()
     }
 
     #[test]

@@ -342,6 +342,20 @@ impl WaveformFilterConfig {
         filter_freqs: ThreeBandFilterFreqConfig::DEFAULT,
     };
 
+    /// Effective, average number of samples per bin and channel
+    ///
+    /// See also: [`WaveformFilter::samples_per_bin()`]
+    fn samples_per_bin(&self) -> f64 {
+        (f64::from(self.sample_rate_hz) / f64::from(self.bins_per_sec)).max(MIN_SAMPLES_PER_BIN)
+    }
+
+    /// Effective, average number of bins per second
+    ///
+    /// See also: [`WaveformFilter::bins_per_sec()`]
+    pub(crate) fn effective_bins_per_sec(&self) -> f64 {
+        f64::from(self.sample_rate_hz) / self.samples_per_bin()
+    }
+
     fn validate(&self) -> Result<(), WaveformFilterConfigError> {
         let Self {
             sample_rate_hz,
@@ -394,14 +408,13 @@ impl WaveformFilter {
     /// Returns an error if the configuration is invalid.
     pub fn new(config: WaveformFilterConfig) -> Result<Self, WaveformFilterConfigError> {
         config.validate()?;
+        let samples_per_bin = config.samples_per_bin();
         let WaveformFilterConfig {
             sample_rate_hz,
-            bins_per_sec,
+            bins_per_sec: _,
             input_weighting,
             filter_freqs,
         } = config;
-        let samples_per_bin =
-            (f64::from(sample_rate_hz) / f64::from(bins_per_sec)).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {
             sample_rate_hz,
             pending_samples_count: 0.0,

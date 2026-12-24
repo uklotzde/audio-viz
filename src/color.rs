@@ -3,7 +3,7 @@
 
 //! Pleasant colors for displaying waveforms.
 
-use std::f32::consts::{FRAC_1_SQRT_2, SQRT_2};
+use std::f64::consts::{FRAC_1_SQRT_2, SQRT_2};
 
 use super::{FilteredWaveformVal, ThreeBandFilterFreqConfig, WaveformFilterConfig};
 
@@ -41,13 +41,16 @@ impl Default for SpectralPalette {
 
 /// Assumed frequency range of music
 ///
-/// See also: [`SpectralGains::for_crossovers()`]
-const MUSIC_MIN_FREQ_HZ: f32 = 30.0;
-const MUSIC_MAX_FREQ_HZ: f32 = 16_000.0;
+/// See also: [`SpectralGains::for_filter()`]
+const MUSIC_MIN_FREQ_HZ: f64 = 30.0;
+const MUSIC_MAX_FREQ_HZ: f64 = 16_000.0;
+
+/// Number of steps for integrating the power of a band
+const INTEGRATION_STEPS: u32 = 256;
 
 /// The duration that is covered by blending colors on each side
 ///
-/// About 27 ms, i.e. 4 values for 150 values per second:
+/// 4 values for 150 values per second:
 ///
 /// - Long enough to smooth the variations of the low band. A single bin
 ///   covers only 6.7 ms, but half a period of a 40 Hz tone takes 12.5 ms.
@@ -75,60 +78,67 @@ impl SpectralGains {
         high: 1.0,
     };
 
-    /// Compensate for the lower level of high frequencies in music
+    /// Calculate gains for music from the configuration of a filter
     ///
-    /// Rounded result of [`Self::for_crossovers()`] for the default crossover
-    /// frequencies and common sample rates of at least 32 kHz. The same
-    /// assumptions and limitations apply.
-    pub const MUSIC: Self = Self {
-        low: 1.0,
-        mid: 1.5,
-        high: 3.0,
-    };
-
-    /// Calculate gains for music from custom crossover frequencies
+    /// Compensates for the lower level of high frequencies in music.
+    /// Considers the crossover frequencies, the sample rate, and the input weighting.
     ///
     /// Balances the energy values of all bands for an average spectrum with a
     /// power density that decreases by 4.5 dB per octave between 30 Hz and
     /// 16 kHz. The spectra of individual tracks differ.
     ///
-    /// - Peak values need a lower gain for the high band than energy values.
-    /// - The gains are not suitable for [`InputWeighting::A`](crate::InputWeighting::A),
-    ///   which already attenuates the bass.
+    /// Peak values need a lower gain for the high band than energy values.
     ///
     /// The high band ends at half the sample rate, if that is lower than 16 kHz.
     /// It then contains less energy and needs a higher gain.
     ///
-    /// Both the frequencies and the sample rate must be valid, see
-    /// [`ThreeBandFilterFreqConfig`].
+    /// The configuration must be valid, i.e. accepted by
+    /// [`WaveformFilter::new()`](crate::WaveformFilter::new).
     #[must_use]
-    pub fn for_crossovers(filter_freqs: &ThreeBandFilterFreqConfig, sample_rate_hz: f32) -> Self {
-        let ThreeBandFilterFreqConfig {
-            low_lp_hz,
-            low_hp_hz,
-            high_lp_hz,
-            high_hp_hz,
-        } = *filter_freqs;
+    pub fn for_filter(config: &WaveformFilterConfig) -> Self {
+        let WaveformFilterConfig {
+            sample_rate_hz,
+            bins_per_sec: _,
+            input_weighting,
+            filter_freqs:
+                ThreeBandFilterFreqConfig {
+                    low_lp_hz,
+                    low_hp_hz,
+                    high_lp_hz,
+                    high_hp_hz,
+                },
+        } = *config;
+        let [sample_rate_hz, low_lp_hz, low_hp_hz, high_lp_hz, high_hp_hz] =
+            [sample_rate_hz, low_lp_hz, low_hp_hz, high_lp_hz, high_hp_hz].map(f64::from);
+        let weighting = input_weighting.power_response(sample_rate_hz);
         // -4.5 dB per octave corresponds to a power density of f^-1.5. The power
-        // of a band is the integral of this density, except for a common factor.
-        let power = |min_hz: f32, max_hz: f32| min_hz.sqrt().recip() - max_hz.sqrt().recip();
-        // Each band covers at least one octave. Otherwise it would be (almost)
-        // empty for extreme crossover frequencies, although the slopes of the
-        // filters always pass some energy.
-        let low = power(MUSIC_MIN_FREQ_HZ.min(low_lp_hz / 2.0), low_lp_hz);
-        let mid_center_hz = (low_hp_hz * high_lp_hz).sqrt();
-        let mid = power(
-            low_hp_hz.min(mid_center_hz * FRAC_1_SQRT_2),
-            high_lp_hz.max(mid_center_hz * SQRT_2),
-        );
-        let high_max_hz = MUSIC_MAX_FREQ_HZ
-            .max(high_hp_hz * 2.0)
-            .min(sample_rate_hz / 2.0);
-        let high = power(high_hp_hz.min(high_max_hz / 2.0), high_max_hz);
+        // of a band is the integral of this density multiplied by the weighting.
+        // Substituting x = f^-0.5 cancels out the density, except for a common
+        // factor. What remains is the mean weighting for equidistant values of x,
+        // multiplied by the width of the band.
+        //
+        // Each band covers at least one octave around its center. Otherwise it
+        // would be (almost) empty for extreme crossover frequencies, although the
+        // slopes of the filters always pass some energy.
+        let power = |min_hz: f64, max_hz: f64| {
+            let center_hz = (min_hz * max_hz).sqrt();
+            let min_hz = min_hz.min(center_hz * FRAC_1_SQRT_2);
+            let max_hz = max_hz.max(center_hz * SQRT_2);
+            let min_x = max_hz.sqrt().recip();
+            let step = (min_hz.sqrt().recip() - min_x) / f64::from(INTEGRATION_STEPS);
+            (0..INTEGRATION_STEPS)
+                .map(|i| weighting((min_x + (f64::from(i) + 0.5) * step).powi(-2)))
+                .sum::<f64>()
+                * step
+        };
+        let low = power(MUSIC_MIN_FREQ_HZ, low_lp_hz);
+        let mid = power(low_hp_hz, high_lp_hz);
+        let high = power(high_hp_hz, MUSIC_MAX_FREQ_HZ.min(sample_rate_hz / 2.0));
+        #[expect(clippy::cast_possible_truncation)]
         Self {
             low: 1.0,
-            mid: (low / mid).sqrt(),
-            high: (low / high).sqrt(),
+            mid: (low / mid).sqrt() as f32,
+            high: (low / high).sqrt() as f32,
         }
     }
 
@@ -149,12 +159,10 @@ impl SpectralGains {
     }
 }
 
-impl Default for SpectralGains {
-    fn default() -> Self {
-        Self::MUSIC
-    }
-}
-
+/// Configuration of [`blended_spectral_colors()`]
+///
+/// Suitable values depend on the filter. Use [`Self::for_filter()`] and replace
+/// individual values as needed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpectralColorConfig {
     pub palette: SpectralPalette,
@@ -162,16 +170,9 @@ pub struct SpectralColorConfig {
     /// The gain of each frequency band
     ///
     /// The level of music usually decreases towards higher frequencies, i.e.
-    /// the color of the low band would dominate. The default gains
-    /// ([`SpectralGains::MUSIC`]) compensate for this. Use
-    /// [`SpectralGains::for_crossovers()`] for custom crossover frequencies and
-    /// sample rates lower than 32 kHz or
-    /// [`SpectralGains::UNITY`] for disabling the compensation.
-    ///
-    /// The default gains are not suitable for
-    /// [`InputWeighting::A`](crate::InputWeighting::A), which already attenuates
-    /// the bass. The color of the high band would dominate. Use
-    /// [`SpectralGains::UNITY`] or even lower gains for the mid and high bands.
+    /// the color of the low band would dominate. Use [`SpectralGains::for_filter()`]
+    /// for compensating this or [`SpectralGains::UNITY`] for disabling the
+    /// compensation.
     ///
     /// Only affects the colors, in contrast to
     /// [`InputWeighting`](crate::InputWeighting) that also affects the height
@@ -182,9 +183,7 @@ pub struct SpectralColorConfig {
     ///
     /// Disable blending with 0.
     ///
-    /// The default value of 4 is intended for displaying one value per column
-    /// with the default of 150 bins per second. Use [`Self::blend_radius_for()`]
-    /// for other resolutions.
+    /// Use [`Self::blend_radius_for()`] for calculating it from the resolution.
     pub blend_radius: usize,
 
     /// How much of the white component is removed in the range `0..=1`
@@ -199,15 +198,30 @@ pub struct SpectralColorConfig {
 }
 
 impl SpectralColorConfig {
-    pub const DEFAULT: Self = Self {
-        palette: SpectralPalette::SOFT,
-        gains: SpectralGains::MUSIC,
-        blend_radius: Self::blend_radius_for(WaveformFilterConfig::DEFAULT.bins_per_sec as f64),
-        white_reduction: 0.8,
-        brightness: 1.0,
-    };
+    /// Create a configuration for the values of a filter
+    ///
+    /// Uses reasonable defaults for all values that don't depend on the filter
+    /// and calculates
+    ///
+    /// - [`Self::gains`] by [`SpectralGains::for_filter()`]
+    /// - [`Self::blend_radius`] by [`Self::blend_radius_for()`] for displaying one
+    ///   value per bin. Replace it after reducing the number of bins, e.g. by
+    ///   [`downsample_bins()`](crate::downsample_bins).
+    ///
+    /// The filter configuration must be valid, i.e. accepted by
+    /// [`WaveformFilter::new()`](crate::WaveformFilter::new).
+    #[must_use]
+    pub fn for_filter(config: &WaveformFilterConfig) -> Self {
+        Self {
+            palette: SpectralPalette::default(),
+            gains: SpectralGains::for_filter(config),
+            blend_radius: Self::blend_radius_for(config.effective_bins_per_sec()),
+            white_reduction: 0.8,
+            brightness: 1.0,
+        }
+    }
 
-    /// Calculate the [`Self::blend_radius`] for a different resolution
+    /// Calculate the [`Self::blend_radius`] for a resolution
     ///
     /// The radius is a number of values and not a duration. The result covers
     /// about 27 ms on each side, independent of the resolution. This smooths the
@@ -231,12 +245,6 @@ impl SpectralColorConfig {
         {
             (vals_per_sec * BLEND_SECS).round() as usize
         }
-    }
-}
-
-impl Default for SpectralColorConfig {
-    fn default() -> Self {
-        Self::DEFAULT
     }
 }
 
@@ -379,7 +387,9 @@ fn srgb_from_linear(component: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
-    use crate::WaveformFilter;
+    use std::f64::consts::TAU;
+
+    use crate::{FilteredWaveformBin, InputWeighting, WaveformFilter};
 
     use super::*;
 
@@ -390,6 +400,11 @@ mod tests {
         white_reduction: 0.0,
         brightness: 1.0,
     };
+
+    /// Configuration for the default filter
+    fn default_config() -> SpectralColorConfig {
+        SpectralColorConfig::for_filter(&WaveformFilterConfig::DEFAULT)
+    }
 
     const fn val(low: f32, mid: f32, high: f32) -> FilteredWaveformVal {
         FilteredWaveformVal {
@@ -453,39 +468,30 @@ mod tests {
             Some((low, mid, high))
         };
         assert_near(weights(SpectralGains::UNITY), (0.775, 0.194, 0.031));
-        assert_near(weights(SpectralGains::MUSIC), (0.520, 0.293, 0.187));
+        assert_near(weights(default_config().gains), (0.530, 0.306, 0.164));
     }
 
     #[test]
-    fn default_gains_match_default_crossovers() {
-        let SpectralGains { low, mid, high } =
-            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig::DEFAULT, 44_100.0);
-        for (calculated, rounded) in [
-            (low, SpectralGains::MUSIC.low),
-            (mid, SpectralGains::MUSIC.mid),
-            (high, SpectralGains::MUSIC.high),
-        ] {
-            assert!(
-                (calculated / rounded - 1.0).abs() < 0.1,
-                "{calculated} <> {rounded}"
-            );
-        }
+    fn gains_for_default_filter() {
+        let SpectralGains { low, mid, high } = default_config().gains;
+        assert_near(Some((low, mid, high)), (1.0, 1.521, 2.782));
     }
 
     #[test]
     fn gains_for_custom_crossovers() {
-        let gains = |low_mid_hz, mid_high_hz| {
-            SpectralGains::for_crossovers(
-                &ThreeBandFilterFreqConfig {
+        let gains = |input_weighting, low_mid_hz, mid_high_hz| {
+            SpectralGains::for_filter(&WaveformFilterConfig {
+                filter_freqs: ThreeBandFilterFreqConfig {
                     low_lp_hz: low_mid_hz,
                     low_hp_hz: low_mid_hz,
                     high_lp_hz: mid_high_hz,
                     high_hp_hz: mid_high_hz,
                 },
-                44_100.0,
-            )
+                input_weighting,
+                ..Default::default()
+            })
         };
-        let SpectralGains { low, mid, high } = gains(300.0, 4000.0);
+        let SpectralGains { low, mid, high } = gains(InputWeighting::Flat, 300.0, 4000.0);
         assert_near(Some((low, mid, high)), (1.0, 1.725, 3.974));
         // Extreme, but valid frequencies
         for (low_mid_hz, mid_high_hz) in [
@@ -494,9 +500,12 @@ mod tests {
             (500.0, 500.0f32.next_up()),
             (19_999.0, 20_000.0),
         ] {
-            let SpectralGains { low, mid, high } = gains(low_mid_hz, mid_high_hz);
-            for gain in [low, mid, high] {
-                assert!(gain.is_finite() && gain > 0.0, "{gain}");
+            for input_weighting in [InputWeighting::Flat, InputWeighting::A] {
+                let SpectralGains { low, mid, high } =
+                    gains(input_weighting, low_mid_hz, mid_high_hz);
+                for gain in [low, mid, high] {
+                    assert!(gain.is_finite() && gain > 0.0, "{gain}");
+                }
             }
         }
     }
@@ -504,7 +513,11 @@ mod tests {
     #[test]
     fn gains_for_low_sample_rates() {
         let high_gain = |sample_rate_hz| {
-            SpectralGains::for_crossovers(&ThreeBandFilterFreqConfig::DEFAULT, sample_rate_hz).high
+            SpectralGains::for_filter(&WaveformFilterConfig {
+                sample_rate_hz,
+                ..Default::default()
+            })
+            .high
         };
         // Not affected
         assert!((high_gain(32_000.0) - high_gain(96_000.0)).abs() < 1e-3);
@@ -513,6 +526,49 @@ mod tests {
         // Almost no high band
         let high_gain = high_gain(4001.0);
         assert!(high_gain > 1.0 && high_gain < 5.0, "{high_gain}");
+    }
+
+    #[test]
+    fn gains_balance_filtered_music() {
+        // The power density decreases by 4.5 dB per octave, i.e. the amplitudes of
+        // sine waves with logarithmic spacing decrease by 1.5 dB per octave.
+        let freqs_hz = (0..=108)
+            .map(|i| 30.0 * (f64::from(i) / 12.0).exp2())
+            .filter(|freq_hz| *freq_hz < 16_000.0)
+            .collect::<Vec<_>>();
+        #[expect(clippy::cast_possible_truncation)]
+        let samples = (0..88_200u32)
+            .map(|index| {
+                let secs = f64::from(index) / 44_100.0;
+                freqs_hz
+                    .iter()
+                    .map(|freq_hz| {
+                        // Different phases prevent a huge initial peak.
+                        0.1 * freq_hz.powf(-0.25) * (TAU * freq_hz * secs + freq_hz).sin()
+                    })
+                    .sum::<f64>() as f32
+            })
+            .collect::<Vec<_>>();
+        for input_weighting in [InputWeighting::Flat, InputWeighting::A] {
+            let config = WaveformFilterConfig {
+                input_weighting,
+                ..Default::default()
+            };
+            let gains = SpectralGains::for_filter(&config);
+            let mut filter = WaveformFilter::new(config).unwrap();
+            let bins = samples
+                .iter()
+                .filter_map(|sample| filter.add_sample(*sample))
+                .collect::<Vec<_>>();
+            let energy = FilteredWaveformBin::merge(&bins[bins.len() / 2..]).energy();
+            let low = energy.low * gains.low;
+            for amplified in [energy.mid * gains.mid, energy.high * gains.high] {
+                assert!(
+                    (amplified / low - 1.0).abs() < 0.1,
+                    "{input_weighting:?}: {gains:?}, {energy:?}"
+                );
+            }
+        }
     }
 
     #[test]
@@ -559,8 +615,8 @@ mod tests {
 
     #[test]
     fn silence_has_no_color() {
-        assert_eq!(color(Default::default(), &Default::default()), None);
-        assert_eq!(blended_spectral_colors(&[], &Default::default()), []);
+        assert_eq!(color(Default::default(), &default_config()), None);
+        assert_eq!(blended_spectral_colors(&[], &default_config()), []);
     }
 
     #[test]
@@ -583,7 +639,7 @@ mod tests {
     fn adjacent_colors_are_blended() {
         let mut vals = vec![val(0.5, 0.0, 0.0); 20];
         vals.extend([val(0.0, 0.0, 0.5); 20]);
-        let colors = blended_spectral_colors(&vals, &Default::default())
+        let colors = blended_spectral_colors(&vals, &default_config())
             .into_iter()
             .map(Option::unwrap)
             .collect::<Vec<_>>();
@@ -602,9 +658,8 @@ mod tests {
     #[test]
     fn non_finite_values_are_silence() {
         let valid = val(0.5, 0.2, 0.1);
-        let with_center = |center| {
-            blended_spectral_colors(&[valid, center, valid], &SpectralColorConfig::DEFAULT)
-        };
+        let config = default_config();
+        let with_center = |center| blended_spectral_colors(&[valid, center, valid], &config);
         let expected = with_center(FilteredWaveformVal::default());
         assert!(expected.iter().all(Option::is_some));
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -652,7 +707,6 @@ mod tests {
 
     #[test]
     fn blend_radius_for_resolution() {
-        assert_eq!(SpectralColorConfig::DEFAULT.blend_radius, 4);
         for (vals_per_sec, expected) in [
             (300.0, 8),
             (150.0, 4),
@@ -670,18 +724,39 @@ mod tests {
                 "{vals_per_sec}"
             );
         }
-        let filter = WaveformFilter::default();
-        assert_eq!(
-            SpectralColorConfig::blend_radius_for(filter.bins_per_sec()),
-            SpectralColorConfig::DEFAULT.blend_radius
-        );
+    }
+
+    #[test]
+    fn config_for_filter() {
+        for (sample_rate_hz, bins_per_sec, blend_radius) in [
+            (44_100.0, 150.0, 4),
+            (44_100.0, 300.0, 8),
+            // Limited to 125 bins per second
+            (8000.0, 300.0, 3),
+        ] {
+            let filter_config = WaveformFilterConfig {
+                sample_rate_hz,
+                bins_per_sec,
+                input_weighting: InputWeighting::A,
+                ..Default::default()
+            };
+            let config = SpectralColorConfig::for_filter(&filter_config);
+            assert_eq!(config.gains, SpectralGains::for_filter(&filter_config));
+            assert_eq!(config.blend_radius, blend_radius);
+            // Same resolution as the actual filter
+            let filter = WaveformFilter::new(filter_config).unwrap();
+            assert_eq!(
+                SpectralColorConfig::blend_radius_for(filter.bins_per_sec()),
+                blend_radius
+            );
+        }
     }
 
     #[test]
     fn huge_blend_radius() {
         let config = SpectralColorConfig {
             blend_radius: usize::MAX,
-            ..Default::default()
+            ..default_config()
         };
         let colors = blended_spectral_colors(&[val(0.5, 0.0, 0.0); 3], &config);
         assert!(colors.iter().all(Option::is_some));
