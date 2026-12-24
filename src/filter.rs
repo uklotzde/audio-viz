@@ -256,8 +256,8 @@ impl WaveformBinAccumulator {
     fn finish(self, rms_div: f64) -> WaveformBin {
         debug_assert!(rms_div > 0.0);
         let Self { peak, rms_sum } = self;
-        // For a sinusoidal signal, the RMS equals `SQRT_2` times the peak
-        // value. This is a good enough approximation of our expected input
+        // For a sinusoidal signal, the peak value equals `SQRT_2` times the
+        // RMS. This is a good enough approximation of our expected input
         // signal and we scale and clamp the RMS accordingly.
         // In contrast to `min()`, `clamp()` does not turn NaN into 1.0.
         let energy = ((rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2).clamp(0.0, 1.0);
@@ -695,6 +695,59 @@ mod tests {
             .filter_map(|_| filter.add_frame(&[]))
             .collect::<Vec<_>>();
         assert_eq!(bins, [FilteredWaveformBin::default()]);
+    }
+
+    #[test]
+    fn default_bands_separate_frequencies() {
+        let peak = |freq_hz| sine_peak(ThreeBandFilterFreqConfig::DEFAULT, freq_hz);
+        let FilteredWaveformVal {
+            all,
+            low,
+            mid,
+            high,
+        } = peak(50.0);
+        assert!(all > 0.99 && low > 0.99 && mid < 0.02 && high < 0.001);
+        let FilteredWaveformVal {
+            all,
+            low,
+            mid,
+            high,
+        } = peak(500.0);
+        assert!(all > 0.99 && low < 0.03 && mid > 0.95 && high < 0.04);
+        let FilteredWaveformVal {
+            all,
+            low,
+            mid,
+            high,
+        } = peak(8000.0);
+        assert!(all > 0.99 && low < 0.001 && mid < 0.01 && high > 0.99);
+    }
+
+    #[test]
+    fn energy_of_a_sine_wave_equals_its_peak() {
+        // Exactly 5 periods per bin
+        let samples = sine(750.0).map(|sample| 0.5 * sample);
+        let bins = collect_bins(WaveformFilter::default(), samples);
+        for bin in bins {
+            assert!((bin.all.peak - 0.5).abs() < 0.001, "{}", bin.all.peak);
+            assert!((bin.all.energy - 0.5).abs() < 0.001, "{}", bin.all.energy);
+        }
+    }
+
+    #[test]
+    fn last_bin_is_incomplete() {
+        let bins = |num_samples| {
+            collect_bins(
+                WaveformFilter::default(),
+                std::iter::repeat_n(0.5, num_samples),
+            )
+        };
+        assert_eq!(bins(0).len(), 0);
+        assert_eq!(bins(1).len(), 1);
+        assert_eq!(bins(294).len(), 1);
+        assert_eq!(bins(295).len(), 2);
+        // Not affected by the missing samples
+        assert_eq!(bins(295)[1].all, bins(295)[0].all);
     }
 
     #[test]

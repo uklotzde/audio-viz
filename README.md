@@ -24,6 +24,34 @@ Tooling for colorful audio waveform visualization.
 - The _bins_ of a track could be normalized according to the loudest one.
 - Each _bin_ could be packed into only 64 bits for storage.
 
+## Usage
+
+```rust
+use audio_viz::{
+    WaveformFilter, WaveformFilterConfig, blended_spectral_colors, downsample_bins, normalize_bins,
+};
+
+let mut filter = WaveformFilter::new(WaveformFilterConfig {
+    sample_rate_hz: 48_000.0,
+    ..Default::default()
+})
+.expect("valid config");
+
+// Analyze one second of stereo silence.
+let mut bins = vec![];
+for frame in std::iter::repeat_n([0.0, 0.0], 48_000) {
+    bins.extend(filter.add_frame(&frame));
+}
+bins.extend(filter.finish());
+
+// Create an overview and calculate the height and color of each column.
+let mut overview = downsample_bins(&bins, 100);
+normalize_bins(&mut overview);
+let energy = overview.iter().map(|bin| bin.energy()).collect::<Vec<_>>();
+let colors = blended_spectral_colors(&energy, &Default::default());
+assert_eq!(100, colors.len());
+```
+
 ## License
 
 Licensed under the Mozilla Public License 2.0 (MPL-2.0) (see [MPL-2.0.txt](LICENSES/MPL-2.0.txt) or
