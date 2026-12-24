@@ -16,13 +16,46 @@ pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<Fil
     if num_bins == 0 {
         return vec![];
     }
-    // Equals `index * bins.len() / num_bins`, but doesn't overflow for
-    // long tracks on 32-bit platforms.
-    let (quotient, remainder) = (bins.len() / num_bins, bins.len() % num_bins);
-    let start_of = |index: usize| index * quotient + index * remainder / num_bins;
+    let start_of = |index| start_of_section(bins.len(), num_bins, index);
     (0..num_bins)
         .map(|index| FilteredWaveformBin::merge(&bins[start_of(index)..start_of(index + 1)]))
         .collect()
+}
+
+/// Select the loudest bin for each column of the displayed waveform
+///
+/// Preserves short, loud passages when displaying fewer columns than bins.
+/// Bins are repeated when displaying more columns than bins. Always returns
+/// `num_columns` bins, which are empty if there are no bins to select from.
+#[must_use]
+pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<FilteredWaveformBin> {
+    if bins.is_empty() {
+        return vec![Default::default(); num_columns];
+    }
+    let start_of = |index| start_of_section(bins.len(), num_columns, index);
+    (0..num_columns)
+        .map(|index| {
+            let start = start_of(index);
+            let end = start_of(index + 1).max(start + 1);
+            bins[start + 1..end]
+                .iter()
+                .fold(bins[start], |loudest, bin| {
+                    if bin.all.energy > loudest.all.energy {
+                        *bin
+                    } else {
+                        loudest
+                    }
+                })
+        })
+        .collect()
+}
+
+/// Divide `len` items evenly into sections
+///
+/// Equals `index * len / num_sections`, but doesn't overflow for long tracks
+/// on 32-bit platforms.
+const fn start_of_section(len: usize, num_sections: usize, index: usize) -> usize {
+    index * (len / num_sections) + index * (len % num_sections) / num_sections
 }
 
 /// Scale the loudest bin of a track to 1
@@ -160,6 +193,26 @@ mod tests {
         assert_eq!(overview.len(), 2);
         assert_near(overview[0].low.energy, bins[0].low.energy);
         assert_eq!(downsample_bins(&bins, 0), []);
+    }
+
+    #[test]
+    fn loudest_bins_of_columns() {
+        let energies = |num_columns| {
+            loudest_bins(
+                &[0.1, 0.9, 0.3, 0.2].map(|energy| bin(1.0, energy)),
+                num_columns,
+            )
+            .into_iter()
+            .map(|bin| bin.all.energy)
+            .collect::<Vec<_>>()
+        };
+        assert_eq!(energies(0), []);
+        assert_eq!(energies(1), [0.9]);
+        assert_eq!(energies(2), [0.9, 0.3]);
+        assert_eq!(energies(3), [0.1, 0.9, 0.3]);
+        // More columns than bins
+        assert_eq!(energies(8), [0.1, 0.1, 0.9, 0.9, 0.3, 0.3, 0.2, 0.2]);
+        assert_eq!(loudest_bins(&[], 3), [FilteredWaveformBin::default(); 3]);
     }
 
     #[test]
