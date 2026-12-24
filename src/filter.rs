@@ -111,6 +111,9 @@ pub enum WaveformFilterConfigError {
     InvalidFilterFreqs,
 
     /// The sample rate is not greater than twice the highest filter frequency.
+    ///
+    /// [`InputWeighting::A`] requires a sample rate greater than 2000 Hz,
+    /// independent of the crossover frequencies.
     SampleRateTooLow,
 }
 
@@ -323,6 +326,7 @@ pub struct WaveformFilterConfig {
     /// Sample rate of the input signal
     ///
     /// Must be finite and greater than twice the highest filter frequency.
+    /// [`InputWeighting::A`] requires more than 2000 Hz in any case.
     pub sample_rate_hz: f32,
 
     /// Requested number of bins per second
@@ -397,6 +401,12 @@ impl WaveformFilter {
             return Err(WaveformFilterConfigError::InvalidBinsPerSec);
         }
         filter_freqs.validate(sample_rate_hz)?;
+        if input_weighting
+            .max_freq_hz()
+            .is_some_and(|freq_hz| freq_hz >= f64::from(sample_rate_hz) / 2.0)
+        {
+            return Err(WaveformFilterConfigError::SampleRateTooLow);
+        }
         let samples_per_bin =
             (f64::from(sample_rate_hz) / f64::from(bins_per_sec)).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {
@@ -809,6 +819,28 @@ mod tests {
             })
             .is_ok()
         );
+    }
+
+    #[test]
+    fn reject_sample_rate_too_low_for_a_weighting() {
+        let config = |sample_rate_hz, input_weighting| WaveformFilterConfig {
+            sample_rate_hz,
+            input_weighting,
+            filter_freqs: ThreeBandFilterFreqConfig {
+                high_hp_hz: 400.0,
+                high_lp_hz: 450.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        for sample_rate_hz in [1000.0, 1200.0, 2000.0] {
+            assert_eq!(
+                new_err(config(sample_rate_hz, InputWeighting::A)),
+                WaveformFilterConfigError::SampleRateTooLow
+            );
+            assert!(WaveformFilter::new(config(sample_rate_hz, InputWeighting::Flat)).is_ok());
+        }
+        assert!(WaveformFilter::new(config(2001.0, InputWeighting::A)).is_ok());
     }
 
     #[test]

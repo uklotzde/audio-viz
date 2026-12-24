@@ -27,7 +27,20 @@ pub enum InputWeighting {
     ///
     /// High frequencies are attenuated too much when approaching half the
     /// sample rate.
+    ///
+    /// Requires a sample rate greater than 2000 Hz.
     A,
+}
+
+impl InputWeighting {
+    /// Highest frequency that must be lower than half the sample rate
+    pub(crate) const fn max_freq_hz(self) -> Option<f64> {
+        match self {
+            Self::Flat => None,
+            // Higher than all poles that are not omitted for low sample rates
+            Self::A => Some(REFERENCE_HZ),
+        }
+    }
 }
 
 /// Pole frequencies of the A-weighting curve
@@ -141,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_weighting_is_stable_for_low_sample_rates() {
-        for sample_rate_hz in [3201.0, 8000.0, 22_050.0, 24_388.434, 24_400.0] {
+        for sample_rate_hz in [2000.1, 3201.0, 8000.0, 22_050.0, 24_388.434, 24_400.0] {
             for section in a_weighting(sample_rate_hz) {
                 // Stability triangle
                 assert!(section.a2.abs() < 1.0);
