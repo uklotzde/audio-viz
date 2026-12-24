@@ -144,6 +144,9 @@ impl ThreeBandFilterBank {
     }
 
     fn run(&mut self, sample: f32) -> FilteredSample {
+        // A single non-finite sample would permanently corrupt the state of
+        // the recursive filters. Replace it with silence.
+        let sample = if sample.is_finite() { sample } else { 0.0 };
         let all = self.shape_input_signal(sample);
         let Self {
             low_lp,
@@ -195,7 +198,8 @@ impl WaveformBinAccumulator {
         // For a sinusoidal signal, the RMS equals `SQRT_2` times the peak
         // value. This is a good enough approximation of our expected input
         // signal and we scale and clamp the RMS accordingly.
-        let energy = ((rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2).min(1.0);
+        // In contrast to `min()`, `clamp()` does not turn NaN into 1.0.
+        let energy = ((rms_sum / rms_div).sqrt() * std::f64::consts::SQRT_2).clamp(0.0, 1.0);
         #[expect(clippy::cast_possible_truncation)]
         WaveformBin {
             peak: WaveformVal::from_f32(peak),
@@ -311,6 +315,11 @@ impl WaveformFilter {
         std::mem::take(&mut self.filtered_accumulator).finish()
     }
 
+    /// Add the next sample
+    ///
+    /// Returns the preceding bin if it has been completed.
+    ///
+    /// Non-finite samples (NaN or infinite) are treated as silence.
     pub fn add_sample(&mut self, sample: f32) -> Option<FilteredWaveformBin> {
         let next_bin = if self.pending_samples_count >= self.samples_per_bin {
             self.pending_samples_count -= self.samples_per_bin;
@@ -327,5 +336,39 @@ impl WaveformFilter {
     #[must_use]
     pub fn finish(mut self) -> Option<FilteredWaveformBin> {
         self.finish_bin()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn collect_bins(
+        mut filter: WaveformFilter,
+        samples: impl IntoIterator<Item = f32>,
+    ) -> Vec<FilteredWaveformBin> {
+        let mut bins: Vec<_> = samples
+            .into_iter()
+            .filter_map(|sample| filter.add_sample(sample))
+            .collect();
+        bins.extend(filter.finish());
+        bins
+    }
+
+    #[test]
+    fn non_finite_samples_are_silence() {
+        for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let samples = std::iter::once(sample).chain(std::iter::repeat_n(0.0, 1000));
+            let bins = collect_bins(WaveformFilter::default(), samples);
+            assert!(bins.len() > 1);
+            for bin in bins {
+                for val in [bin.peak(), bin.energy()] {
+                    assert!(val.all.is_zero());
+                    assert!(val.low.is_zero());
+                    assert!(val.mid.is_zero());
+                    assert!(val.high.is_zero());
+                }
+            }
+        }
     }
 }
