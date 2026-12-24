@@ -182,6 +182,10 @@ fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
 //
 // Uses `f64`, because the precision of `f32` coefficients is insufficient for
 // cutoff frequencies that are very low compared to the sample rate.
+//
+// Explicit SIMD is not needed: Running the first two stages of all bands in 4
+// parallel lanes (auto-vectorized for baseline x86-64) was not measurably faster
+// than these scalar cascades. One minute of stereo audio takes about 0.1 s.
 #[derive(Debug, Clone)]
 struct ThreeBandFilterBank {
     input: Vec<DirectForm2Transposed<f64>>,

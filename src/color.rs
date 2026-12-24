@@ -99,6 +99,9 @@ pub fn blended_spectral_colors(
         brightness,
     } = config;
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
+    // Explicit SIMD is not needed here and for blending below: The input has only
+    // one value per displayed column. Even 9000 values take less than 1 ms with
+    // the default radius, more than half of it for everything except blending.
     let weighted_colors = vals
         .iter()
         .map(|val| {
