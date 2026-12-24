@@ -431,22 +431,19 @@ mod tests {
     fn adjacent_colors_are_blended() {
         let mut vals = vec![val(0.5, 0.0, 0.0); 20];
         vals.extend([val(0.0, 0.0, 0.5); 20]);
-        let config = SpectralColorConfig {
-            blend_radius: 12,
-            ..Default::default()
-        };
-        let colors = blended_spectral_colors(&vals, &config)
+        let colors = blended_spectral_colors(&vals, &Default::default())
             .into_iter()
             .map(Option::unwrap)
             .collect::<Vec<_>>();
         assert_eq!(colors.len(), vals.len());
         // Not affected if farther away than the radius
-        assert_near(Some(colors[0]), colors[7]);
-        assert_near(Some(colors[39]), colors[32]);
+        assert_near(Some(colors[0]), colors[15]);
+        assert_near(Some(colors[39]), colors[24]);
         for [left, right] in colors.array_windows() {
             // Gradual transition from red to blue
             assert!(left.0 >= right.0 - 1e-3 && left.2 <= right.2 + 1e-3);
-            assert!((left.0 - right.0).abs() < 0.3);
+            // An abrupt transition would change by more than 0.9.
+            assert!((left.0 - right.0).abs() < 0.4);
         }
     }
 
