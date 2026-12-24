@@ -19,6 +19,7 @@ Tooling for colorful audio waveform visualization.
   - Spectral flatness
   - Spectral RGB color
 - Consecutive _bins_ could be merged for a fixed-width overview of a track.
+- The _bins_ of a track could be normalized according to the loudest one.
 - Each _bin_ could be packed into only 64 bits for storage.
 
 ## License

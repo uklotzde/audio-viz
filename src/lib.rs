@@ -10,7 +10,7 @@ pub use filter::{
 };
 
 mod overview;
-pub use overview::downsample_bins;
+pub use overview::{downsample_bins, normalize_bins};
 
 mod waveform;
 pub use waveform::{

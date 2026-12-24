@@ -25,6 +25,41 @@ pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<Fil
         .collect()
 }
 
+/// Scale the loudest bin of a track to 1
+///
+/// Both peak and energy values are scaled independently, each by the maximum
+/// of the unfiltered signal ([`FilteredWaveformBin::all`]). The ratios between
+/// the frequency bands and thereby the colors are preserved, except for values
+/// of a single band that exceed those of the unfiltered signal and are clamped.
+///
+/// If the number of bins is reduced by [`downsample_bins()`], then normalize the
+/// resulting bins and not the original ones. Silence remains unchanged.
+pub fn normalize_bins(bins: &mut [FilteredWaveformBin]) {
+    let max = bins
+        .iter()
+        .fold(WaveformBin::default(), |max, bin| WaveformBin {
+            peak: max.peak.max(bin.all.peak),
+            energy: max.energy.max(bin.all.energy),
+        });
+    let normalize = |val: &mut f32, max: f32| {
+        if max > 0.0 {
+            *val = (*val / max).min(1.0);
+        }
+    };
+    for bin in bins {
+        let FilteredWaveformBin {
+            all,
+            low,
+            mid,
+            high,
+        } = bin;
+        for WaveformBin { peak, energy } in [all, low, mid, high] {
+            normalize(peak, max.peak);
+            normalize(energy, max.energy);
+        }
+    }
+}
+
 impl FilteredWaveformBin {
     /// Merge multiple bins into a single bin
     ///
@@ -125,5 +160,38 @@ mod tests {
         assert_eq!(overview.len(), 2);
         assert_near(overview[0].low.energy, bins[0].low.energy);
         assert_eq!(downsample_bins(&bins, 0), []);
+    }
+
+    #[test]
+    fn normalizing_scales_the_loudest_bin() {
+        let mut bins = [bin(0.004, 0.001), bin(0.002, 0.002), bin(0.0, 0.0)];
+        normalize_bins(&mut bins);
+        for (actual, expected) in bins
+            .iter()
+            .zip([bin(1.0, 0.5), bin(0.5, 1.0), bin(0.0, 0.0)])
+        {
+            assert_near(actual.all.peak, expected.all.peak);
+            assert_near(actual.all.energy, expected.all.energy);
+            assert_near(actual.low.peak, expected.low.peak);
+            assert_near(actual.mid.energy, expected.mid.energy);
+            assert_near(actual.high.peak, expected.high.peak);
+        }
+    }
+
+    #[test]
+    fn normalizing_clamps_single_bands() {
+        let mut bins = [bin(0.5, 0.5)];
+        // Filtering might increase the peak value.
+        bins[0].low.peak = 0.6;
+        normalize_bins(&mut bins);
+        assert_near(bins[0].low.peak, 1.0);
+    }
+
+    #[test]
+    fn normalizing_preserves_silence() {
+        let mut bins = [FilteredWaveformBin::default(); 3];
+        normalize_bins(&mut bins);
+        assert_eq!(bins, [FilteredWaveformBin::default(); 3]);
+        normalize_bins(&mut []);
     }
 }
