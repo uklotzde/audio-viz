@@ -43,6 +43,7 @@ const DEFAULT_HIGH_HP_FILTER_HZ: f32 = 1200.0;
 /// Valid frequencies satisfy the following conditions:
 ///
 /// - `MIN_FREQ_HZ <= low_hp_hz <= low_lp_hz < high_hp_hz <= high_lp_hz <= MAX_FREQ_HZ`
+/// - `high_lp_hz` is lower than half the sample rate (Nyquist frequency)
 ///
 /// Violations are reported by [`WaveformFilter::new()`].
 #[derive(Debug, Clone, PartialEq)]
@@ -64,7 +65,7 @@ impl ThreeBandFilterFreqConfig {
         high_hp_hz: DEFAULT_HIGH_HP_FILTER_HZ,
     };
 
-    fn validate(&self) -> Result<(), WaveformFilterConfigError> {
+    fn validate(&self, sample_rate_hz: f32) -> Result<(), WaveformFilterConfigError> {
         let Self {
             low_lp_hz,
             low_hp_hz,
@@ -80,6 +81,10 @@ impl ThreeBandFilterFreqConfig {
         if !valid {
             return Err(WaveformFilterConfigError::InvalidFilterFreqs);
         }
+        // `high_lp_hz` is the highest of all frequencies.
+        if high_lp_hz >= sample_rate_hz / 2.0 {
+            return Err(WaveformFilterConfigError::SampleRateTooLow);
+        }
         Ok(())
     }
 }
@@ -94,16 +99,26 @@ impl Default for ThreeBandFilterFreqConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WaveformFilterConfigError {
+    /// The sample rate is not finite and positive.
+    InvalidSampleRate,
+
     /// The filter frequencies are out of range or not ordered as required.
     ///
     /// See also: [`ThreeBandFilterFreqConfig`]
     InvalidFilterFreqs,
+
+    /// The sample rate is not greater than twice the highest filter frequency.
+    SampleRateTooLow,
 }
 
 impl fmt::Display for WaveformFilterConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
+            Self::InvalidSampleRate => "sample rate must be finite and positive",
             Self::InvalidFilterFreqs => "filter frequencies are out of range or not ordered",
+            Self::SampleRateTooLow => {
+                "sample rate must be greater than twice the highest filter frequency"
+            }
         })
     }
 }
@@ -278,6 +293,9 @@ impl FilteredWaveformBinAccumulator {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaveformFilterConfig {
+    /// Sample rate of the input signal
+    ///
+    /// Must be finite and greater than twice the highest filter frequency.
     pub sample_rate_hz: f32,
 
     pub bins_per_sec: f32,
@@ -324,7 +342,10 @@ impl WaveformFilter {
             bins_per_sec,
             filter_freqs,
         } = config;
-        filter_freqs.validate()?;
+        if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
+            return Err(WaveformFilterConfigError::InvalidSampleRate);
+        }
+        filter_freqs.validate(sample_rate_hz)?;
         let samples_per_bin = (sample_rate_hz / bins_per_sec).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {
             pending_samples_count: 0.0,
@@ -397,6 +418,37 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn reject_invalid_sample_rate() {
+        for sample_rate_hz in [0.0, -44_100.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(
+                new_err(WaveformFilterConfig {
+                    sample_rate_hz,
+                    ..Default::default()
+                }),
+                WaveformFilterConfigError::InvalidSampleRate
+            );
+        }
+    }
+
+    #[test]
+    fn reject_sample_rate_below_nyquist() {
+        assert_eq!(
+            new_err(WaveformFilterConfig {
+                sample_rate_hz: 3200.0,
+                ..Default::default()
+            }),
+            WaveformFilterConfigError::SampleRateTooLow
+        );
+        assert!(
+            WaveformFilter::new(WaveformFilterConfig {
+                sample_rate_hz: 3201.0,
+                ..Default::default()
+            })
+            .is_ok()
+        );
     }
 
     #[test]
