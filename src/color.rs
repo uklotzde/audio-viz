@@ -37,9 +37,63 @@ impl Default for SpectralPalette {
     }
 }
 
+/// The gain of each frequency band for mixing colors
+///
+/// Linear factors that are applied to the values of each band. Only the ratios
+/// between the gains matter. A band with a gain of 0 is ignored. Negative gains
+/// and NaN are treated as 0.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SpectralGains {
+    pub low: f32,
+    pub mid: f32,
+    pub high: f32,
+}
+
+impl SpectralGains {
+    /// Equal gains that don't affect the colors
+    pub const UNITY: Self = Self {
+        low: 1.0,
+        mid: 1.0,
+        high: 1.0,
+    };
+
+    /// Scale the strongest gain to 1.
+    ///
+    /// Prevents that applying the gains to huge values overflows.
+    fn normalized(self) -> [f32; 3] {
+        let Self { low, mid, high } = self;
+        let gains = [low, mid, high].map(|gain| {
+            // Also false for NaN
+            if gain > 0.0 { gain.min(f32::MAX) } else { 0.0 }
+        });
+        let max = gains.into_iter().fold(0.0, f32::max);
+        if max <= 0.0 {
+            return [0.0; 3];
+        }
+        gains.map(|gain| gain / max)
+    }
+}
+
+impl Default for SpectralGains {
+    fn default() -> Self {
+        Self::UNITY
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpectralColorConfig {
     pub palette: SpectralPalette,
+
+    /// The gain of each frequency band
+    ///
+    /// The level of music usually decreases towards higher frequencies, i.e.
+    /// the color of the low band dominates. Compensate for this by amplifying
+    /// the mid and high bands, e.g. by 1.5 and 3.
+    ///
+    /// Only affects the colors, in contrast to
+    /// [`InputWeighting`](crate::InputWeighting) that also affects the height
+    /// of the waveform.
+    pub gains: SpectralGains,
 
     /// The number of adjacent values on each side for blending colors
     ///
@@ -60,6 +114,7 @@ pub struct SpectralColorConfig {
 impl SpectralColorConfig {
     pub const DEFAULT: Self = Self {
         palette: SpectralPalette::SOFT,
+        gains: SpectralGains::UNITY,
         blend_radius: 12,
         white_reduction: 0.8,
         brightness: 1.0,
@@ -75,10 +130,12 @@ impl Default for SpectralColorConfig {
 /// Calculate smoothly blended sRGB colors
 ///
 /// Returns a color for each value, i.e. for each column of the displayed
-/// waveform. The color is `None` if there is only silence nearby.
+/// waveform. The color is `None` if there is only silence nearby, disregarding
+/// bands with a gain of 0.
 ///
 /// The color of each value is a mix of the palette colors according to the
-/// squared values of the frequency bands. It is blended with the colors of
+/// squared values of the frequency bands after applying
+/// [`SpectralColorConfig::gains`]. It is blended with the colors of
 /// adjacent values. Both close and loud values ([`FilteredWaveformVal::all`])
 /// contribute more. All calculations are done in linear color space to prevent
 /// muddy transitions.
@@ -94,10 +151,12 @@ pub fn blended_spectral_colors(
 ) -> Vec<Option<(f32, f32, f32)>> {
     let SpectralColorConfig {
         palette,
+        gains,
         blend_radius,
         white_reduction,
         brightness,
     } = config;
+    let gains = gains.normalized();
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     // Explicit SIMD is not needed here and for blending below: The input has only
     // one value per displayed column. Even 9000 values take only about 1 ms with
@@ -111,7 +170,8 @@ pub fn blended_spectral_colors(
             if !val.into_array().into_iter().all(f32::is_finite) {
                 return [0.0; 3];
             }
-            mix_bands(*val, &palette).map(|component| f64::from(component) * f64::from(val.all))
+            mix_bands(*val, gains, &palette)
+                .map(|component| f64::from(component) * f64::from(val.all))
         })
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range
@@ -140,11 +200,21 @@ pub fn blended_spectral_colors(
         .collect()
 }
 
-/// Mix the linear colors of all bands according to their squared values.
+/// Mix the linear colors of all bands according to their squared, amplified values.
 ///
 /// Returns black for silence.
-fn mix_bands(val: FilteredWaveformVal, palette: &[[f32; 3]; 3]) -> [f32; 3] {
-    let Some(weights) = val.relative_band_powers() else {
+fn mix_bands(
+    val: FilteredWaveformVal,
+    [low_gain, mid_gain, high_gain]: [f32; 3],
+    palette: &[[f32; 3]; 3],
+) -> [f32; 3] {
+    let amplified = FilteredWaveformVal {
+        all: val.all,
+        low: val.low * low_gain,
+        mid: val.mid * mid_gain,
+        high: val.high * high_gain,
+    };
+    let Some(weights) = amplified.relative_band_powers() else {
         return [0.0; 3];
     };
     let weight_sum = weights.iter().sum::<f32>();
@@ -200,6 +270,7 @@ mod tests {
 
     const UNMODIFIED: SpectralColorConfig = SpectralColorConfig {
         palette: SpectralPalette::SOFT,
+        gains: SpectralGains::UNITY,
         blend_radius: 0,
         white_reduction: 0.0,
         brightness: 1.0,
@@ -250,6 +321,66 @@ mod tests {
             ..primary
         };
         assert_near(color(val(0.5, 0.5, 0.0), &darker), (0.5, 0.5, 0.0));
+    }
+
+    const fn gains(low: f32, mid: f32, high: f32) -> SpectralColorConfig {
+        SpectralColorConfig {
+            gains: SpectralGains { low, mid, high },
+            ..UNMODIFIED
+        }
+    }
+
+    #[test]
+    fn gains_compensate_for_spectral_tilt() {
+        let weights = |gains: SpectralGains| {
+            let palette = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+            let [low, mid, high] = mix_bands(val(0.5, 0.25, 0.1), gains.normalized(), &palette);
+            Some((low, mid, high))
+        };
+        assert_near(weights(SpectralGains::UNITY), (0.775, 0.194, 0.031));
+        assert_near(weights(gains(1.0, 1.5, 3.0).gains), (0.520, 0.293, 0.187));
+    }
+
+    #[test]
+    fn gains_equal_amplified_bands() {
+        let expected = color(val(0.5, 0.375, 0.3), &UNMODIFIED).unwrap();
+        // Only the ratios matter.
+        for scale in [1.0, 0.1, 1e30] {
+            let config = gains(scale, 1.5 * scale, 3.0 * scale);
+            assert_near(color(val(0.5, 0.25, 0.1), &config), expected);
+        }
+    }
+
+    #[test]
+    fn gains_do_not_affect_loudness() {
+        // The contribution to adjacent colors only depends on the unfiltered signal.
+        let vals = [val(0.5, 0.0, 0.0), val(0.0, 0.0, 0.5)];
+        let blended = |config| {
+            blended_spectral_colors(
+                &vals,
+                &SpectralColorConfig {
+                    blend_radius: 2,
+                    ..config
+                },
+            )
+        };
+        assert_eq!(blended(gains(1.0, 1.5, 3.0)), blended(UNMODIFIED));
+    }
+
+    #[test]
+    fn extreme_and_invalid_gains() {
+        let SpectralPalette { low, mid: _, high } = SpectralPalette::SOFT;
+        // Ignored bands
+        for gain in [0.0, -1.0, f32::NAN, f32::NEG_INFINITY] {
+            assert_near(color(val(0.5, 0.0, 0.1), &gains(gain, 1.0, 1.0)), high);
+            assert_eq!(color(val(0.5, 0.0, 0.0), &gains(gain, 1.0, 1.0)), None);
+            assert_eq!(color(val(0.5, 0.2, 0.1), &gains(gain, gain, gain)), None);
+        }
+        // No overflow
+        for gain in [3.0, f32::MAX, f32::INFINITY] {
+            let config = gains(gain, 1.0, 1.0);
+            assert_near(color(val(f32::MAX, 0.0, 0.0), &config), low);
+        }
     }
 
     #[test]

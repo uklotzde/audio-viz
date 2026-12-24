@@ -7,7 +7,7 @@ mod bands;
 pub use bands::Bands;
 
 mod color;
-pub use color::{SpectralColorConfig, SpectralPalette, blended_spectral_colors};
+pub use color::{SpectralColorConfig, SpectralGains, SpectralPalette, blended_spectral_colors};
 
 mod filter;
 pub use filter::{
