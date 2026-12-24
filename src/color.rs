@@ -146,18 +146,9 @@ pub fn blended_spectral_colors(
 ///
 /// Returns black for silence.
 fn mix_bands(val: FilteredWaveformVal, palette: &[[f32; 3]; 3]) -> [f32; 3] {
-    let FilteredWaveformVal {
-        all: _,
-        low,
-        mid,
-        high,
-    } = val;
-    let max = low.max(mid).max(high);
-    if max <= 0.0 {
+    let Some(weights) = val.relative_band_powers() else {
         return [0.0; 3];
-    }
-    // Normalize before squaring to prevent underflows.
-    let weights = [low, mid, high].map(|band| (band / max) * (band / max));
+    };
     let weight_sum = weights.iter().sum::<f32>();
     let mut mixed = [0.0; 3];
     for (weight, color) in weights.iter().zip(palette) {

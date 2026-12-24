@@ -76,6 +76,25 @@ impl FilteredWaveformVal {
         let blue = high / denom;
         (red, green, blue)
     }
+
+    /// Squared values of the low, mid, and high band, relative to the strongest band
+    ///
+    /// Returns `None` for silence.
+    #[must_use]
+    pub(crate) fn relative_band_powers(self) -> Option<[f32; 3]> {
+        let Self {
+            all: _,
+            low,
+            mid,
+            high,
+        } = self;
+        let max = low.max(mid).max(high);
+        if max <= 0.0 {
+            return None;
+        }
+        // Scale by the maximum first, because squaring tiny values would underflow.
+        Some([low, mid, high].map(|band| (band / max).powi(2)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -138,20 +157,10 @@ impl FilteredWaveformBin {
     /// <https://en.wikipedia.org/wiki/Spectral_flatness>
     #[must_use]
     pub fn spectral_flatness(&self) -> f32 {
-        let FilteredWaveformVal {
-            all: _,
-            low,
-            mid,
-            high,
-        } = self.energy();
-        let max = low.max(mid).max(high);
-        if max == 0.0 {
+        let Some([low, mid, high]) = self.energy().relative_band_powers() else {
             // Perfectly flat spectrum.
             return 1.0;
-        }
-        debug_assert!(max > 0.0);
-        // Scale by the maximum first, because squaring tiny values would underflow.
-        let [low, mid, high] = [low, mid, high].map(|energy| (energy / max).powi(2));
+        };
         let arithmetic_mean = (low + mid + high) / 3.0;
         let geometric_mean = low.cbrt() * mid.cbrt() * high.cbrt();
         debug_assert!(geometric_mean >= 0.0);
