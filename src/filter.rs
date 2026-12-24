@@ -132,10 +132,10 @@ impl ThreeBandFilterBank {
         }
     }
 
-    #[expect(clippy::unused_self, reason = "TODO")]
     #[expect(
         clippy::missing_const_for_fn,
-        reason = "won't remain const if implemented"
+        clippy::unused_self,
+        reason = "TODO: not implemented yet"
     )]
     fn shape_input_signal(&mut self, sample: f32) -> f32 {
         // TODO: Apply filtering to shape the input signal according to the
