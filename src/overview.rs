@@ -57,7 +57,11 @@ pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<Fil
 /// Equals `index * len / num_sections`, but doesn't overflow for long tracks
 /// on 32-bit platforms.
 const fn start_of_section(len: usize, num_sections: usize, index: usize) -> usize {
-    index * (len / num_sections) + index * (len % num_sections) / num_sections
+    // Only the product might exceed 32 bits. The quotient is always lower than
+    // `num_sections`, because `index` doesn't exceed `num_sections`.
+    #[expect(clippy::cast_possible_truncation)]
+    let remainder = (index as u64 * (len % num_sections) as u64 / num_sections as u64) as usize;
+    index * (len / num_sections) + remainder
 }
 
 /// Scale the loudest bin of a track to 1
@@ -132,6 +136,18 @@ mod tests {
                 assert!(index * len / overview.len() <= loudest);
                 assert!(loudest < (index + 1) * len / overview.len());
             }
+        }
+    }
+
+    #[test]
+    fn sections_of_long_tracks() {
+        // The intermediate products exceed 32 bits.
+        for (len, num_sections) in [(540_000, 120_000), (54_000, 100_000)] {
+            let start_of = |index| start_of_section(len, num_sections, index);
+            assert_eq!(start_of(0), 0);
+            assert_eq!(start_of(num_sections / 2), len / 2);
+            assert_eq!(start_of(num_sections), len);
+            assert!((0..num_sections).all(|index| start_of(index) <= start_of(index + 1)));
         }
     }
 
