@@ -43,7 +43,7 @@ let filter_config = WaveformFilterConfig {
 let color_config = SpectralColorConfig {
     // The overview below has 100 columns for one second.
     blend_radius: SpectralColorConfig::blend_radius_for(100.0),
-    ..SpectralColorConfig::for_filter(&filter_config)
+    ..SpectralColorConfig::for_filter(&filter_config).expect("valid config")
 };
 let mut filter = WaveformFilter::new(filter_config).expect("valid config");
 

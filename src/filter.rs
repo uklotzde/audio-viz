@@ -403,15 +403,19 @@ impl WaveformFilterConfig {
 
     /// The factors by which the filter changes the power of a frequency in Hz
     ///
-    /// Includes the input weighting. The configuration must be valid.
-    pub(crate) fn power_response(&self) -> impl Fn(f64) -> Bands<f64> + use<> {
+    /// Includes the input weighting. Returns an error if the configuration is
+    /// invalid.
+    pub(crate) fn power_response(
+        &self,
+    ) -> Result<impl Fn(f64) -> Bands<f64> + use<>, WaveformFilterConfigError> {
+        self.validate()?;
         let sample_rate_hz = f64::from(self.sample_rate_hz);
         let coefficients = ThreeBandCoefficients::new(
             self.sample_rate_hz,
             self.input_weighting,
             &self.filter_freqs,
         );
-        move |freq_hz| coefficients.power_response(freq_hz / sample_rate_hz)
+        Ok(move |freq_hz| coefficients.power_response(freq_hz / sample_rate_hz))
     }
 
     fn validate(&self) -> Result<(), WaveformFilterConfigError> {
