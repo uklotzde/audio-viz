@@ -23,22 +23,15 @@ const MIN_SAMPLES_PER_BIN: f64 = 64.0;
 // Rekordbox bands: ~200/2000 Hz
 // Superpowered bands: 200/1600 Hz
 // [Superpowered](https://docs.superpowered.com/reference/latest/analyzer)
+//
+// Adjacent bands share the same crossover frequency and don't overlap, i.e.
+// both are attenuated by 6 dB (LR4) at this frequency.
 
-/// Crossover low/mid (low pass)
-const DEFAULT_LOW_LP_FILTER_HZ: f32 = 200.0;
+/// Crossover low/mid (low pass and high pass)
+const DEFAULT_LOW_MID_CROSSOVER_HZ: f32 = 200.0;
 
-/// Crossover low/mid (high pass)
-///
-/// Overlapping with lows, i.e. lower than [`DEFAULT_LOW_LP_FILTER_HZ`].
-const DEFAULT_LOW_HP_FILTER_HZ: f32 = 160.0;
-
-/// Crossover mid/high (low pass)
-///
-/// Overlapping highs, i.e. greater than [`DEFAULT_HIGH_HP_FILTER_HZ`].
-const DEFAULT_HIGH_LP_FILTER_HZ: f32 = 1600.0;
-
-/// Crossover mid/high (high pass)
-const DEFAULT_HIGH_HP_FILTER_HZ: f32 = 1200.0;
+/// Crossover mid/high (low pass and high pass)
+const DEFAULT_MID_HIGH_CROSSOVER_HZ: f32 = 2000.0;
 
 /// Crossover frequencies of the 3-band filter
 ///
@@ -61,10 +54,10 @@ impl ThreeBandFilterFreqConfig {
     pub const MAX_FREQ_HZ: f32 = 20_000.0;
 
     pub const DEFAULT: Self = Self {
-        low_lp_hz: DEFAULT_LOW_LP_FILTER_HZ,
-        low_hp_hz: DEFAULT_LOW_HP_FILTER_HZ,
-        high_lp_hz: DEFAULT_HIGH_LP_FILTER_HZ,
-        high_hp_hz: DEFAULT_HIGH_HP_FILTER_HZ,
+        low_lp_hz: DEFAULT_LOW_MID_CROSSOVER_HZ,
+        low_hp_hz: DEFAULT_LOW_MID_CROSSOVER_HZ,
+        high_lp_hz: DEFAULT_MID_HIGH_CROSSOVER_HZ,
+        high_hp_hz: DEFAULT_MID_HIGH_CROSSOVER_HZ,
     };
 
     fn validate(&self) -> Result<(), WaveformFilterConfigError> {
@@ -854,14 +847,14 @@ mod tests {
     fn reject_sample_rate_below_nyquist() {
         assert_eq!(
             new_err(WaveformFilterConfig {
-                sample_rate_hz: 3200.0,
+                sample_rate_hz: 4000.0,
                 ..Default::default()
             }),
             WaveformFilterConfigError::SampleRateTooLow
         );
         assert!(
             WaveformFilter::new(WaveformFilterConfig {
-                sample_rate_hz: 3201.0,
+                sample_rate_hz: 4001.0,
                 ..Default::default()
             })
             .is_ok()
