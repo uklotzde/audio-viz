@@ -86,13 +86,7 @@ pub fn normalize_bins(bins: &mut [FilteredWaveformBin]) {
         }
     };
     for bin in bins {
-        let FilteredWaveformBin {
-            all,
-            low,
-            mid,
-            high,
-        } = bin;
-        for WaveformBin { peak, energy } in [all, low, mid, high] {
+        for WaveformBin { peak, energy } in bin.each_mut() {
             normalize(peak, max.peak);
             normalize(energy, max.energy);
         }

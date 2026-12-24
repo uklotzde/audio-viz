@@ -3,6 +3,9 @@
 
 #![doc = include_str!("../README.md")]
 
+mod bands;
+pub use bands::Bands;
+
 mod color;
 pub use color::{SpectralColorConfig, SpectralPalette, blended_spectral_colors};
 

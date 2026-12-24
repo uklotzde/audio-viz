@@ -102,17 +102,11 @@ pub fn blended_spectral_colors(
     let weighted_colors = vals
         .iter()
         .map(|val| {
-            let FilteredWaveformVal {
-                all,
-                low,
-                mid,
-                high,
-            } = *val;
             // A single non-finite value would erase all adjacent colors.
-            if ![all, low, mid, high].into_iter().all(f32::is_finite) {
+            if !val.into_array().into_iter().all(f32::is_finite) {
                 return [0.0; 3];
             }
-            mix_bands(*val, &palette).map(|component| component * all)
+            mix_bands(*val, &palette).map(|component| component * val.all)
         })
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range

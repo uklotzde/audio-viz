@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: The audio-viz authors
 // SPDX-License-Identifier: MPL-2.0
 
+use super::Bands;
+
 /// 8-bit value for storing waveforms
 ///
 /// Maps the range `0..=1` linearly to `0..=255`. The resolution is too low
@@ -35,13 +37,8 @@ impl From<WaveformVal> for u8 {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct FilteredWaveformVal {
-    pub all: f32,
-    pub low: f32,
-    pub mid: f32,
-    pub high: f32,
-}
+/// Either the peak or the energy values of a [`FilteredWaveformBin`]
+pub type FilteredWaveformVal = Bands<f32>;
 
 impl FilteredWaveformVal {
     /// RGB color with full brightness
@@ -106,46 +103,29 @@ pub struct WaveformBin {
     pub energy: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-pub struct FilteredWaveformBin {
-    pub all: WaveformBin,
-    pub low: WaveformBin,
-    pub mid: WaveformBin,
-    pub high: WaveformBin,
-}
+/// Peak and energy values of a single window
+pub type FilteredWaveformBin = Bands<WaveformBin>;
 
 impl FilteredWaveformBin {
     /// Peak values
     #[must_use]
     pub const fn peak(&self) -> FilteredWaveformVal {
-        let Self {
-            all,
-            low,
-            mid,
-            high,
-        } = self;
-        FilteredWaveformVal {
-            all: all.peak,
-            low: low.peak,
-            mid: mid.peak,
-            high: high.peak,
+        Bands {
+            all: self.all.peak,
+            low: self.low.peak,
+            mid: self.mid.peak,
+            high: self.high.peak,
         }
     }
 
     /// Scaled RMS values
     #[must_use]
     pub const fn energy(&self) -> FilteredWaveformVal {
-        let Self {
-            all,
-            low,
-            mid,
-            high,
-        } = self;
-        FilteredWaveformVal {
-            all: all.energy,
-            low: low.energy,
-            mid: mid.energy,
-            high: high.energy,
+        Bands {
+            all: self.all.energy,
+            low: self.low.energy,
+            mid: self.mid.energy,
+            high: self.high.energy,
         }
     }
 
@@ -229,45 +209,17 @@ impl From<PackedWaveformBin> for WaveformBin {
 /// Compact representation of [`FilteredWaveformBin`] for storage
 ///
 /// Only consumes 64 bits. The conversion is lossy.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct PackedFilteredWaveformBin {
-    pub all: PackedWaveformBin,
-    pub low: PackedWaveformBin,
-    pub mid: PackedWaveformBin,
-    pub high: PackedWaveformBin,
-}
+pub type PackedFilteredWaveformBin = Bands<PackedWaveformBin>;
 
 impl From<FilteredWaveformBin> for PackedFilteredWaveformBin {
     fn from(from: FilteredWaveformBin) -> Self {
-        let FilteredWaveformBin {
-            all,
-            low,
-            mid,
-            high,
-        } = from;
-        Self {
-            all: all.into(),
-            low: low.into(),
-            mid: mid.into(),
-            high: high.into(),
-        }
+        from.map(Into::into)
     }
 }
 
 impl From<PackedFilteredWaveformBin> for FilteredWaveformBin {
     fn from(from: PackedFilteredWaveformBin) -> Self {
-        let PackedFilteredWaveformBin {
-            all,
-            low,
-            mid,
-            high,
-        } = from;
-        Self {
-            all: all.into(),
-            low: low.into(),
-            mid: mid.into(),
-            high: high.into(),
-        }
+        from.map(Into::into)
     }
 }
 
