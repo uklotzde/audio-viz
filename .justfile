@@ -10,10 +10,10 @@ _default:
 fmt:
     cargo fmt --all
 
-# Run clippy with various feature combinations
+# Run clippy
 clippy:
-    cargo clippy --locked --workspace --all-targets --no-default-features
-    cargo clippy --locked --workspace --no-deps --all-targets --all-features -- -D warnings --cap-lints warn
+    cargo clippy --locked --workspace --no-deps --all-targets -- -D warnings
+    cargo clippy --locked --workspace --no-deps --all-targets --all-features -- -D warnings
 
 # Run cargo check for the WASM target with default features enabled
 check-wasm:
@@ -21,14 +21,15 @@ check-wasm:
 
 # Run unit tests
 test:
-    RUST_BACKTRACE=1 cargo test --locked --all-features -- --nocapture
+    RUST_BACKTRACE=1 cargo test --locked --workspace -- --nocapture
+    RUST_BACKTRACE=1 cargo test --locked --workspace --all-features -- --nocapture
 
 # Set up (and update) tooling
 setup:
     # Ignore rustup failures, because not everyone might use it
     rustup self update || true
     # cargo-edit is needed for `cargo upgrade`
-    cargo install cargo-edit just
+    cargo install just cargo-edit
     pip install -U pre-commit
     #pre-commit install --hook-type commit-msg --hook-type pre-commit
 

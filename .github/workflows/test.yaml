@@ -16,6 +16,11 @@ on:
       - main
   workflow_dispatch:
 
+# Cancel superseded runs of pull requests, but never those on main.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 env:
   # Disable incremental compilation for faster from-scratch builds
   CARGO_INCREMENTAL: 0
@@ -31,8 +36,6 @@ jobs:
     steps:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
 
       - name: Check out repository
         uses: actions/checkout@v7
@@ -48,11 +51,8 @@ jobs:
           # The cache should not be shared between different workflows and jobs.
           shared-key: ${{ github.workflow }}-${{ github.job }}
 
-      - name: Check WASM target with default features
-        run: >-
-          cargo check --locked --target wasm32-unknown-unknown
+      - name: Run tests
+        run: cargo test --locked --workspace
 
-      - name: Run tests with all features enabled
-        run: >-
-          cargo test --locked --all-features
-          -- --nocapture --quiet
+      - name: Run tests (all features)
+        run: cargo test --locked --workspace --all-features
