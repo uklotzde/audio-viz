@@ -281,8 +281,9 @@ pub fn blended_spectral_colors(
     let weighted_colors = vals
         .iter()
         .map(|val| {
-            // A single non-finite value would erase all adjacent colors.
-            if !val.into_array().into_iter().all(f32::is_finite) {
+            // A single non-finite value would erase all adjacent colors. The bands
+            // are checked when mixing them.
+            if !val.all.is_finite() {
                 return [0.0; 3];
             }
             mix_bands(*val, gains, &palette)

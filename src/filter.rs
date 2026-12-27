@@ -540,15 +540,18 @@ impl WaveformFilter {
         while self.filter_banks.len() < frame.len().max(1) {
             self.filter_banks.push(self.initial_filter_bank.clone());
         }
-        if frame.is_empty() {
-            for filter_bank in &mut self.filter_banks {
-                self.filtered_accumulator.add_sample(filter_bank.run(0.0));
-            }
+        let silent_channel_count = if frame.is_empty() {
+            self.filter_banks.len()
         } else {
-            for (filter_bank, sample) in self.filter_banks.iter_mut().zip(frame) {
-                self.filtered_accumulator
-                    .add_sample(filter_bank.run(*sample));
-            }
+            0
+        };
+        let samples = frame
+            .iter()
+            .copied()
+            .chain(std::iter::repeat_n(0.0, silent_channel_count));
+        for (filter_bank, sample) in self.filter_banks.iter_mut().zip(samples) {
+            self.filtered_accumulator
+                .add_sample(filter_bank.run(sample));
         }
         self.pending_samples_count += 1.0;
         next_bin
@@ -577,13 +580,13 @@ pub(crate) mod tests {
 
     use super::*;
 
-    fn collect_frame_bins<const N: usize>(
+    fn collect_frame_bins(
         mut filter: WaveformFilter,
-        frames: impl IntoIterator<Item = [f32; N]>,
+        frames: impl IntoIterator<Item = impl AsRef<[f32]>>,
     ) -> Vec<FilteredWaveformBin> {
         let mut bins: Vec<_> = frames
             .into_iter()
-            .filter_map(|frame| filter.add_frame(&frame))
+            .filter_map(|frame| filter.add_frame(frame.as_ref()))
             .collect();
         bins.extend(filter.finish());
         bins
@@ -816,14 +819,9 @@ pub(crate) mod tests {
     #[test]
     fn empty_frames_are_silence_on_all_channels() {
         let bins = |silence: &[f32]| {
-            let mut filter = WaveformFilter::default();
             let signal = std::iter::repeat_n([0.5, -0.25].as_slice(), 147);
-            let mut bins = signal
-                .chain(std::iter::repeat_n(silence, 294))
-                .filter_map(|frame| filter.add_frame(frame))
-                .collect::<Vec<_>>();
-            bins.extend(filter.finish());
-            bins
+            let frames = signal.chain(std::iter::repeat_n(silence, 294));
+            collect_frame_bins(WaveformFilter::default(), frames)
         };
         assert_eq!(bins(&[]), bins(&[0.0, 0.0]));
     }
