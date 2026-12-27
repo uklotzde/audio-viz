@@ -73,7 +73,8 @@ impl FilteredWaveformVal {
 
     /// Squared values of the low, mid, and high band, relative to the strongest band
     ///
-    /// Returns `None` for silence.
+    /// Returns `None` for silence. Non-finite bands (NaN or infinite) are treated
+    /// as silence of all bands and negative bands as 0.
     #[must_use]
     pub(crate) fn relative_band_powers(self) -> Option<[f32; 3]> {
         let Self {
@@ -82,12 +83,16 @@ impl FilteredWaveformVal {
             mid,
             high,
         } = self;
+        let bands = [low, mid, high];
+        if !bands.into_iter().all(f32::is_finite) {
+            return None;
+        }
         let max = low.max(mid).max(high);
         if max <= 0.0 {
             return None;
         }
         // Scale by the maximum first, because squaring tiny values would underflow.
-        Some([low, mid, high].map(|band| (band / max).powi(2)))
+        Some(bands.map(|band| (band.max(0.0) / max).powi(2)))
     }
 }
 
@@ -139,6 +144,9 @@ impl FilteredWaveformBin {
     ///
     /// The ratio of the geometric and the arithmetic mean of the power in each
     /// band, i.e. of the squared energy values.
+    ///
+    /// Returns 1 for silence. Bins with non-finite energy values (NaN or infinite)
+    /// in any band are treated as silence.
     ///
     /// <https://en.wikipedia.org/wiki/Spectral_flatness>
     #[must_use]
@@ -341,6 +349,24 @@ pub(crate) mod tests {
             assert!((flatness(0.1, 0.1, 1.0) - 0.136_516).abs() < 1e-5);
             assert_eq!(flatness(1.0, 0.5, 0.0), 0.0);
         }
+    }
+
+    #[test]
+    fn spectral_flatness_of_invalid_energy() {
+        let flatness = |low| {
+            let bin = |energy| WaveformBin { peak: 0.0, energy };
+            FilteredWaveformBin {
+                all: bin(1.0),
+                low: bin(low),
+                mid: bin(1.0),
+                high: bin(1.0),
+            }
+            .spectral_flatness()
+        };
+        for low in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert_eq!(flatness(low), 1.0);
+        }
+        assert_eq!(flatness(f32::MIN), 0.0);
     }
 
     #[test]
