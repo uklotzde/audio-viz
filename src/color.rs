@@ -3,7 +3,7 @@
 
 //! Pleasant colors for displaying waveforms.
 
-use super::{Bands, FilteredWaveformVal, WaveformFilterConfig, WaveformFilterConfigError};
+use super::{Bands, FilteredWaveformVal, WaveformFilter};
 
 /// The color of each frequency band
 ///
@@ -80,11 +80,11 @@ impl SpectralGains {
         high: 1.0,
     };
 
-    /// Calculate gains for music from the configuration of a filter
+    /// Calculate gains for music from the frequency response of a filter
     ///
     /// Compensates for the lower level of high frequencies in music.
-    /// Considers the frequency response of the filter for each band, including the
-    /// input weighting.
+    /// Considers the response of the filter for each band, including the input
+    /// weighting.
     ///
     /// Balances the energy values of all bands for an average spectrum with a
     /// power density that decreases by 4.5 dB per octave between 30 Hz and
@@ -96,13 +96,10 @@ impl SpectralGains {
     /// It then contains less energy and needs a higher gain.
     ///
     /// The gains of almost empty bands are limited to 30 dB above the lowest gain.
-    ///
-    /// Returns an error if the configuration is invalid, i.e. rejected by
-    /// [`WaveformFilter::new()`](crate::WaveformFilter::new).
-    pub fn for_filter(config: &WaveformFilterConfig) -> Result<Self, WaveformFilterConfigError> {
-        let response = config.power_response()?;
+    #[must_use]
+    pub fn for_filter(filter: &WaveformFilter) -> Self {
         let min_hz = MUSIC_MIN_FREQ_HZ;
-        let max_hz = MUSIC_MAX_FREQ_HZ.min(f64::from(config.sample_rate_hz) / 2.0);
+        let max_hz = MUSIC_MAX_FREQ_HZ.min(filter.sample_rate_hz() / 2.0);
         // Integrate the power of each band over the logarithm of the frequency.
         // -4.5 dB per octave corresponds to a power density of f^-1.5 per Hz, i.e.
         // f^-0.5 per octave. The constant step size is omitted, because only the
@@ -117,7 +114,7 @@ impl SpectralGains {
                 low,
                 mid,
                 high,
-            } = response(freq_hz);
+            } = filter.power_response(freq_hz);
             power.low += low * density;
             power.mid += mid * density;
             power.high += high * density;
@@ -126,11 +123,11 @@ impl SpectralGains {
         let gain = |power: f64| (max_power / power).sqrt().min(MAX_RELATIVE_GAIN);
         let low_gain = gain(power.low);
         #[expect(clippy::cast_possible_truncation)]
-        Ok(Self {
+        Self {
             low: 1.0,
             mid: (gain(power.mid) / low_gain) as f32,
             high: (gain(power.high) / low_gain) as f32,
-        })
+        }
     }
 
     /// Scale the strongest gain to 1.
@@ -198,17 +195,15 @@ impl SpectralColorConfig {
     /// - [`Self::blend_radius`] by [`Self::blend_radius_for()`] for displaying one
     ///   value per bin. Replace it after reducing the number of bins, e.g. by
     ///   [`downsample_bins()`](crate::downsample_bins).
-    ///
-    /// Returns an error if the filter configuration is invalid, i.e. rejected by
-    /// [`WaveformFilter::new()`](crate::WaveformFilter::new).
-    pub fn for_filter(config: &WaveformFilterConfig) -> Result<Self, WaveformFilterConfigError> {
-        Ok(Self {
+    #[must_use]
+    pub fn for_filter(filter: &WaveformFilter) -> Self {
+        Self {
             palette: SpectralPalette::default(),
-            gains: SpectralGains::for_filter(config)?,
-            blend_radius: Self::blend_radius_for(config.effective_bins_per_sec()),
+            gains: SpectralGains::for_filter(filter),
+            blend_radius: Self::blend_radius_for(filter.bins_per_sec()),
             white_reduction: 0.8,
             brightness: 1.0,
-        })
+        }
     }
 
     /// Calculate the [`Self::blend_radius`] for a resolution
@@ -224,7 +219,7 @@ impl SpectralColorConfig {
     ///
     /// Pass the number of values per second that are used for calculating colors:
     ///
-    /// - One value per bin: [`WaveformFilter::bins_per_sec()`](crate::WaveformFilter::bins_per_sec)
+    /// - One value per bin: [`WaveformFilter::bins_per_sec()`]
     /// - Reduced number of bins, e.g. by [`downsample_bins()`](crate::downsample_bins):
     ///   The number of values divided by their total duration in seconds
     ///
@@ -385,7 +380,7 @@ mod tests {
     use std::f64::consts::TAU;
 
     use crate::{
-        FilteredWaveformBin, InputWeighting, ThreeBandFilterFreqConfig, WaveformFilter,
+        FilteredWaveformBin, InputWeighting, ThreeBandFilterFreqConfig, WaveformFilterConfig,
         filter::tests::collect_bins,
     };
 
@@ -401,7 +396,7 @@ mod tests {
 
     /// Configuration for the default filter
     fn default_config() -> SpectralColorConfig {
-        SpectralColorConfig::for_filter(&WaveformFilterConfig::DEFAULT).unwrap()
+        SpectralColorConfig::for_filter(&WaveformFilter::default())
     }
 
     const fn val(low: f32, mid: f32, high: f32) -> FilteredWaveformVal {
@@ -478,7 +473,7 @@ mod tests {
     #[test]
     fn gains_for_custom_crossovers() {
         let gains = |input_weighting, low_mid_hz, mid_high_hz| {
-            SpectralGains::for_filter(&WaveformFilterConfig {
+            let filter = WaveformFilter::new(WaveformFilterConfig {
                 filter_freqs: ThreeBandFilterFreqConfig {
                     low_lp_hz: low_mid_hz,
                     low_hp_hz: low_mid_hz,
@@ -488,7 +483,8 @@ mod tests {
                 input_weighting,
                 ..Default::default()
             })
-            .unwrap()
+            .unwrap();
+            SpectralGains::for_filter(&filter)
         };
         let SpectralGains { low, mid, high } = gains(InputWeighting::Flat, 300.0, 4000.0);
         assert_near(Some((low, mid, high)), (1.0, 1.855, 4.240));
@@ -516,12 +512,12 @@ mod tests {
     #[test]
     fn gains_for_low_sample_rates() {
         let high_gain = |sample_rate_hz| {
-            SpectralGains::for_filter(&WaveformFilterConfig {
+            let filter = WaveformFilter::new(WaveformFilterConfig {
                 sample_rate_hz,
                 ..Default::default()
             })
-            .unwrap()
-            .high
+            .unwrap();
+            SpectralGains::for_filter(&filter).high
         };
         // Almost not affected
         assert!((high_gain(32_000.0) - high_gain(96_000.0)).abs() < 0.02);
@@ -554,12 +550,12 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for input_weighting in [InputWeighting::Flat, InputWeighting::A] {
-            let config = WaveformFilterConfig {
+            let filter = WaveformFilter::new(WaveformFilterConfig {
                 input_weighting,
                 ..Default::default()
-            };
-            let gains = SpectralGains::for_filter(&config).unwrap();
-            let filter = WaveformFilter::new(config).unwrap();
+            })
+            .unwrap();
+            let gains = SpectralGains::for_filter(&filter);
             let bins = collect_bins(filter, samples.iter().copied());
             let energy = FilteredWaveformBin::merge(&bins[bins.len() / 2..]).energy();
             let low = energy.low * gains.low;
@@ -735,53 +731,16 @@ mod tests {
             // Limited to 125 bins per second
             (8000.0, 300.0, 3),
         ] {
-            let filter_config = WaveformFilterConfig {
+            let filter = WaveformFilter::new(WaveformFilterConfig {
                 sample_rate_hz,
                 bins_per_sec,
                 input_weighting: InputWeighting::A,
                 ..Default::default()
-            };
-            let config = SpectralColorConfig::for_filter(&filter_config).unwrap();
-            assert_eq!(
-                config.gains,
-                SpectralGains::for_filter(&filter_config).unwrap()
-            );
+            })
+            .unwrap();
+            let config = SpectralColorConfig::for_filter(&filter);
+            assert_eq!(config.gains, SpectralGains::for_filter(&filter));
             assert_eq!(config.blend_radius, blend_radius);
-            // Same resolution as the actual filter
-            let filter = WaveformFilter::new(filter_config).unwrap();
-            assert_eq!(
-                SpectralColorConfig::blend_radius_for(filter.bins_per_sec()),
-                blend_radius
-            );
-        }
-    }
-
-    #[test]
-    fn reject_invalid_filter_config() {
-        for (sample_rate_hz, bins_per_sec, expected) in [
-            // The default crossover frequencies exceed half the sample rate.
-            (3200.0, 150.0, WaveformFilterConfigError::SampleRateTooLow),
-            (
-                -44_100.0,
-                150.0,
-                WaveformFilterConfigError::InvalidSampleRate,
-            ),
-            (
-                f32::NAN,
-                150.0,
-                WaveformFilterConfigError::InvalidSampleRate,
-            ),
-            (44_100.0, 0.0, WaveformFilterConfigError::InvalidBinsPerSec),
-        ] {
-            let config = WaveformFilterConfig {
-                sample_rate_hz,
-                bins_per_sec,
-                ..Default::default()
-            };
-            assert_eq!(SpectralGains::for_filter(&config), Err(expected));
-            assert_eq!(SpectralColorConfig::for_filter(&config), Err(expected));
-            // Consistent with the actual filter
-            assert_eq!(WaveformFilter::new(config).unwrap_err(), expected);
         }
     }
 

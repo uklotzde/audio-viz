@@ -22,7 +22,7 @@ Tooling for colorful audio waveform visualization.
   - Spectral RGB color
 - The colors of adjacent _bins_ could be blended smoothly, using a custom palette.
 - Gains for each frequency band prevent that the bass dominates the colors, without affecting the
-  height of the waveform. They could be customized or calculated from the filter configuration.
+  height of the waveform. They could be customized or calculated from the filter.
 - Consecutive _bins_ could be merged for a fixed-width overview of a track.
 - The _bins_ of a track could be normalized according to the loudest one.
 - Each _bin_ could be packed into only 64 bits for storage. Values that exceed 1 are clamped, i.e.
@@ -36,16 +36,16 @@ use audio_viz::{
     downsample_bins, normalize_bins,
 };
 
-let filter_config = WaveformFilterConfig {
+let mut filter = WaveformFilter::new(WaveformFilterConfig {
     sample_rate_hz: 48_000.0,
     ..Default::default()
-};
+})
+.expect("valid config");
 let color_config = SpectralColorConfig {
     // The overview below has 100 columns for one second.
     blend_radius: SpectralColorConfig::blend_radius_for(100.0),
-    ..SpectralColorConfig::for_filter(&filter_config).expect("valid config")
+    ..SpectralColorConfig::for_filter(&filter)
 };
-let mut filter = WaveformFilter::new(filter_config).expect("valid config");
 
 // Analyze one second of stereo silence.
 let mut bins = vec![];

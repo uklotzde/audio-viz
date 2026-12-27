@@ -182,7 +182,7 @@ fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
 // Explicit SIMD is not needed: Running the first two stages of all bands in 4
 // parallel lanes (auto-vectorized for baseline x86-64) was not measurably faster
 // than these scalar cascades. One minute of stereo audio takes about 0.1 s.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct ThreeBandFilterBank {
     input: Vec<DirectForm2Transposed<f64>>,
     low_lp: [DirectForm2Transposed<f64>; 2],
@@ -191,6 +191,7 @@ struct ThreeBandFilterBank {
 }
 
 /// The coefficients of all filters in a [`ThreeBandFilterBank`]
+#[derive(Debug)]
 struct ThreeBandCoefficients {
     input: Vec<Coefficients<f64>>,
     low_lp: [Coefficients<f64>; 2],
@@ -244,20 +245,19 @@ impl ThreeBandCoefficients {
 }
 
 impl ThreeBandFilterBank {
-    /// Both the sample rate and the frequencies must have been validated.
-    fn new(
-        sample_rate_hz: f32,
-        input_weighting: InputWeighting,
-        config: &ThreeBandFilterFreqConfig,
-    ) -> Self {
+    fn new(coefficients: &ThreeBandCoefficients) -> Self {
         let ThreeBandCoefficients {
             input,
             low_lp,
             mid_bp,
             high_hp,
-        } = ThreeBandCoefficients::new(sample_rate_hz, input_weighting, config);
+        } = coefficients;
         Self {
-            input: input.into_iter().map(DirectForm2Transposed::new).collect(),
+            input: input
+                .iter()
+                .copied()
+                .map(DirectForm2Transposed::new)
+                .collect(),
             low_lp: low_lp.map(DirectForm2Transposed::new),
             mid_bp: mid_bp.map(DirectForm2Transposed::new),
             high_hp: high_hp.map(DirectForm2Transposed::new),
@@ -394,30 +394,6 @@ impl WaveformFilterConfig {
         (f64::from(self.sample_rate_hz) / f64::from(self.bins_per_sec)).max(MIN_SAMPLES_PER_BIN)
     }
 
-    /// Effective, average number of bins per second
-    ///
-    /// See also: [`WaveformFilter::bins_per_sec()`]
-    pub(crate) fn effective_bins_per_sec(&self) -> f64 {
-        f64::from(self.sample_rate_hz) / self.samples_per_bin()
-    }
-
-    /// The factors by which the filter changes the power of a frequency in Hz
-    ///
-    /// Includes the input weighting. Returns an error if the configuration is
-    /// invalid.
-    pub(crate) fn power_response(
-        &self,
-    ) -> Result<impl Fn(f64) -> Bands<f64> + use<>, WaveformFilterConfigError> {
-        self.validate()?;
-        let sample_rate_hz = f64::from(self.sample_rate_hz);
-        let coefficients = ThreeBandCoefficients::new(
-            self.sample_rate_hz,
-            self.input_weighting,
-            &self.filter_freqs,
-        );
-        Ok(move |freq_hz| coefficients.power_response(freq_hz / sample_rate_hz))
-    }
-
     fn validate(&self) -> Result<(), WaveformFilterConfigError> {
         let Self {
             sample_rate_hz,
@@ -451,8 +427,8 @@ pub struct WaveformFilter {
     sample_rate_hz: f32,
     pending_samples_count: f64,
     samples_per_bin: f64,
-    /// Initial state for each channel
-    initial_filter_bank: ThreeBandFilterBank,
+    /// Shared by the filter banks of all channels
+    coefficients: ThreeBandCoefficients,
     /// One for each channel, added on demand
     filter_banks: Vec<ThreeBandFilterBank>,
     filtered_accumulator: FilteredWaveformBinAccumulator,
@@ -481,7 +457,7 @@ impl WaveformFilter {
             sample_rate_hz,
             pending_samples_count: 0.0,
             samples_per_bin,
-            initial_filter_bank: ThreeBandFilterBank::new(
+            coefficients: ThreeBandCoefficients::new(
                 sample_rate_hz,
                 input_weighting,
                 &filter_freqs,
@@ -505,7 +481,20 @@ impl WaveformFilter {
     /// Might be lower than the requested [`WaveformFilterConfig::bins_per_sec`].
     #[must_use]
     pub fn bins_per_sec(&self) -> f64 {
-        f64::from(self.sample_rate_hz) / self.samples_per_bin
+        self.sample_rate_hz() / self.samples_per_bin
+    }
+
+    /// Sample rate of the input signal
+    pub(crate) fn sample_rate_hz(&self) -> f64 {
+        f64::from(self.sample_rate_hz)
+    }
+
+    /// The factors by which the filter changes the power of a frequency
+    ///
+    /// Includes the input weighting.
+    pub(crate) fn power_response(&self, freq_hz: f64) -> Bands<f64> {
+        self.coefficients
+            .power_response(freq_hz / self.sample_rate_hz())
     }
 
     /// Add the next sample of a mono signal
@@ -538,7 +527,8 @@ impl WaveformFilter {
             None
         };
         while self.filter_banks.len() < frame.len().max(1) {
-            self.filter_banks.push(self.initial_filter_bank.clone());
+            self.filter_banks
+                .push(ThreeBandFilterBank::new(&self.coefficients));
         }
         let silent_channel_count = if frame.is_empty() {
             self.filter_banks.len()
@@ -625,11 +615,11 @@ pub(crate) mod tests {
 
     #[test]
     fn filter_state_decays_to_zero_without_subnormals() {
-        let mut filter_bank = ThreeBandFilterBank::new(
+        let mut filter_bank = ThreeBandFilterBank::new(&ThreeBandCoefficients::new(
             DEFAULT_SAMPLE_RATE_HZ,
             InputWeighting::A,
             &ThreeBandFilterFreqConfig::DEFAULT,
-        );
+        ));
         let states = |filter_bank: &ThreeBandFilterBank| {
             let ThreeBandFilterBank {
                 input,
