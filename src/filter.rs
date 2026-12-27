@@ -524,25 +524,31 @@ impl WaveformFilter {
     /// downmix, channels with opposite phases do not cancel out each other.
     ///
     /// All frames should contain the same number of channels. An empty frame
-    /// is treated as mono silence.
+    /// is treated as silence on all channels that have been added so far, or as
+    /// mono silence if there are none.
     ///
     /// Non-finite samples (NaN or infinite) are treated as silence. All other
     /// samples are limited to the range `-4..=4` (about +12 dBFS), because
     /// greater values are most likely caused by corrupt data.
     pub fn add_frame(&mut self, frame: &[f32]) -> Option<FilteredWaveformBin> {
-        let frame = if frame.is_empty() { &[0.0] } else { frame };
         let next_bin = if self.pending_samples_count >= self.samples_per_bin {
             self.pending_samples_count -= self.samples_per_bin;
             std::mem::take(&mut self.filtered_accumulator).finish(0.0)
         } else {
             None
         };
-        while self.filter_banks.len() < frame.len() {
+        while self.filter_banks.len() < frame.len().max(1) {
             self.filter_banks.push(self.initial_filter_bank.clone());
         }
-        for (filter_bank, sample) in self.filter_banks.iter_mut().zip(frame) {
-            self.filtered_accumulator
-                .add_sample(filter_bank.run(*sample));
+        if frame.is_empty() {
+            for filter_bank in &mut self.filter_banks {
+                self.filtered_accumulator.add_sample(filter_bank.run(0.0));
+            }
+        } else {
+            for (filter_bank, sample) in self.filter_banks.iter_mut().zip(frame) {
+                self.filtered_accumulator
+                    .add_sample(filter_bank.run(*sample));
+            }
         }
         self.pending_samples_count += 1.0;
         next_bin
@@ -805,6 +811,21 @@ pub(crate) mod tests {
             .filter_map(|_| filter.add_frame(&[]))
             .collect::<Vec<_>>();
         assert_eq!(bins, [FilteredWaveformBin::default()]);
+    }
+
+    #[test]
+    fn empty_frames_are_silence_on_all_channels() {
+        let bins = |silence: &[f32]| {
+            let mut filter = WaveformFilter::default();
+            let signal = std::iter::repeat_n([0.5, -0.25].as_slice(), 147);
+            let mut bins = signal
+                .chain(std::iter::repeat_n(silence, 294))
+                .filter_map(|frame| filter.add_frame(frame))
+                .collect::<Vec<_>>();
+            bins.extend(filter.finish());
+            bins
+        };
+        assert_eq!(bins(&[]), bins(&[0.0, 0.0]));
     }
 
     #[test]
