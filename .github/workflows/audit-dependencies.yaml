@@ -35,6 +35,9 @@ jobs:
   run:
     runs-on: ubuntu-latest
     steps:
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
@@ -45,7 +48,7 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           # Keep in sync with `Cargo.toml`.
-          rust-version: "1.100"
+          rust-version: "1.101"
           command: check
           arguments: >-
             --all-features
