@@ -265,7 +265,7 @@ pub fn blended_spectral_colors(
         blend_radius,
         white_reduction,
         brightness,
-    } = config;
+    } = *config;
     let gains = gains.normalized();
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     // Explicit SIMD is not needed here and for blending below: The input has only
@@ -288,13 +288,13 @@ pub fn blended_spectral_colors(
     // The weight of adjacent colors by distance, limited to those in range
     #[expect(clippy::cast_precision_loss)]
     let proximities = (0..vals.len().min(blend_radius.saturating_add(1)))
-        .map(|distance| 1.0 - distance as f64 / (*blend_radius as f64 + 1.0))
+        .map(|distance| 1.0 - distance as f64 / (blend_radius as f64 + 1.0))
         .collect::<Vec<_>>();
     (0..vals.len())
         .map(|index| {
-            let start = index.saturating_sub(*blend_radius);
+            let start = index.saturating_sub(blend_radius);
             let end = index
-                .saturating_add(*blend_radius)
+                .saturating_add(blend_radius)
                 .saturating_add(1)
                 .min(vals.len());
             let mut sum = [0.0; 3];
@@ -381,7 +381,8 @@ mod tests {
 
     use crate::{
         FilteredWaveformBin, InputWeighting, ThreeBandFilterFreqConfig, WaveformFilterConfig,
-        filter::tests::collect_bins,
+        filter::tests::{collect_bins, new_filter},
+        waveform::tests::assert_near_by,
     };
 
     use super::*;
@@ -417,7 +418,7 @@ mod tests {
     fn assert_near(actual: Option<(f32, f32, f32)>, expected: (f32, f32, f32)) {
         let (red, green, blue) = actual.expect("color");
         for (actual, expected) in [(red, expected.0), (green, expected.1), (blue, expected.2)] {
-            assert!((actual - expected).abs() < 1e-3, "{actual} <> {expected}");
+            assert_near_by(actual, expected, 1e-3);
         }
     }
 
@@ -473,7 +474,7 @@ mod tests {
     #[test]
     fn gains_for_custom_crossovers() {
         let gains = |input_weighting, low_mid_hz, mid_high_hz| {
-            let filter = WaveformFilter::new(WaveformFilterConfig {
+            let filter = new_filter(WaveformFilterConfig {
                 filter_freqs: ThreeBandFilterFreqConfig {
                     low_lp_hz: low_mid_hz,
                     low_hp_hz: low_mid_hz,
@@ -482,15 +483,19 @@ mod tests {
                 },
                 input_weighting,
                 ..Default::default()
-            })
-            .unwrap();
-            SpectralGains::for_filter(&filter)
+            });
+            let SpectralGains { low, mid, high } = SpectralGains::for_filter(&filter);
+            (low, mid, high)
         };
-        let SpectralGains { low, mid, high } = gains(InputWeighting::Flat, 300.0, 4000.0);
-        assert_near(Some((low, mid, high)), (1.0, 1.855, 4.240));
+        assert_near(
+            Some(gains(InputWeighting::Flat, 300.0, 4000.0)),
+            (1.0, 1.855, 4.240),
+        );
         // The slopes attenuate a narrow mid band.
-        let SpectralGains { low, mid, high } = gains(InputWeighting::Flat, 500.0, 700.0);
-        assert_near(Some((low, mid, high)), (1.0, 6.859, 2.242));
+        assert_near(
+            Some(gains(InputWeighting::Flat, 500.0, 700.0)),
+            (1.0, 6.859, 2.242),
+        );
         // Extreme, but valid frequencies
         for (low_mid_hz, mid_high_hz) in [
             (20.0, 21.0),
@@ -499,8 +504,7 @@ mod tests {
             (19_999.0, 20_000.0),
         ] {
             for input_weighting in [InputWeighting::Flat, InputWeighting::A] {
-                let SpectralGains { low, mid, high } =
-                    gains(input_weighting, low_mid_hz, mid_high_hz);
+                let (low, mid, high) = gains(input_weighting, low_mid_hz, mid_high_hz);
                 for gain in [low, mid, high] {
                     assert!(gain > 0.0, "{gain}");
                     assert!(f64::from(gain) <= MAX_RELATIVE_GAIN, "{gain}");
@@ -512,17 +516,16 @@ mod tests {
     #[test]
     fn gains_for_low_sample_rates() {
         let high_gain = |sample_rate_hz| {
-            let filter = WaveformFilter::new(WaveformFilterConfig {
+            let filter = new_filter(WaveformFilterConfig {
                 sample_rate_hz,
                 ..Default::default()
-            })
-            .unwrap();
+            });
             SpectralGains::for_filter(&filter).high
         };
         // Almost not affected
-        assert!((high_gain(32_000.0) - high_gain(96_000.0)).abs() < 0.02);
+        assert_near_by(high_gain(32_000.0), high_gain(96_000.0), 0.02);
         // The high band only covers 2 to 4 kHz.
-        assert!((high_gain(8000.0) - 4.339).abs() < 1e-3);
+        assert_near_by(high_gain(8000.0), 4.339, 1e-3);
         // Almost no high band, i.e. limited
         assert!((f64::from(high_gain(4001.0)) - MAX_RELATIVE_GAIN).abs() < 1e-3);
     }
@@ -550,11 +553,10 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for input_weighting in [InputWeighting::Flat, InputWeighting::A] {
-            let filter = WaveformFilter::new(WaveformFilterConfig {
+            let filter = new_filter(WaveformFilterConfig {
                 input_weighting,
                 ..Default::default()
-            })
-            .unwrap();
+            });
             let gains = SpectralGains::for_filter(&filter);
             let bins = collect_bins(filter, samples.iter().copied());
             let energy = FilteredWaveformBin::merge(&bins[bins.len() / 2..]).energy();
@@ -731,13 +733,12 @@ mod tests {
             // Limited to 125 bins per second
             (8000.0, 300.0, 3),
         ] {
-            let filter = WaveformFilter::new(WaveformFilterConfig {
+            let filter = new_filter(WaveformFilterConfig {
                 sample_rate_hz,
                 bins_per_sec,
                 input_weighting: InputWeighting::A,
                 ..Default::default()
-            })
-            .unwrap();
+            });
             let config = SpectralColorConfig::for_filter(&filter);
             assert_eq!(config.gains, SpectralGains::for_filter(&filter));
             assert_eq!(config.blend_radius, blend_radius);

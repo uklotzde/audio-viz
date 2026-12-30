@@ -95,7 +95,7 @@ pub fn normalize_bins(bins: &mut [FilteredWaveformBin]) {
 
 #[cfg(test)]
 mod tests {
-    use crate::waveform::tests::{assert_near, scaled_bin as bin};
+    use crate::waveform::tests::{assert_bin_near, assert_near, scaled_bin as bin};
 
     use super::*;
 
@@ -167,11 +167,7 @@ mod tests {
             .iter()
             .zip([bin(1.0, 0.5), bin(0.5, 1.0), bin(0.0, 0.0)])
         {
-            assert_near(actual.all.peak, expected.all.peak);
-            assert_near(actual.all.energy, expected.all.energy);
-            assert_near(actual.low.peak, expected.low.peak);
-            assert_near(actual.mid.energy, expected.mid.energy);
-            assert_near(actual.high.peak, expected.high.peak);
+            assert_bin_near(*actual, expected);
         }
     }
 

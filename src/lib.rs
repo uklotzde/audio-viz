@@ -17,6 +17,8 @@ pub use filter::{
 mod overview;
 pub use overview::{downsample_bins, loudest_bins, normalize_bins};
 
+mod response;
+
 mod waveform;
 pub use waveform::{
     FilteredWaveformBin, FilteredWaveformVal, PackedFilteredWaveformBin, PackedWaveformBin,

@@ -241,24 +241,38 @@ impl From<PackedFilteredWaveformBin> for FilteredWaveformBin {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{FilteredWaveformBin, PackedFilteredWaveformBin, WaveformBin, WaveformVal};
+    use super::{Bands, FilteredWaveformBin, PackedFilteredWaveformBin, WaveformBin, WaveformVal};
 
     /// A bin with different values in each band
     pub(crate) fn scaled_bin(peak: f32, energy: f32) -> FilteredWaveformBin {
-        let scaled = |factor| WaveformBin {
+        Bands {
+            all: 1.0,
+            low: 0.75,
+            mid: 0.5,
+            high: 0.25,
+        }
+        .map(|factor| WaveformBin {
             peak: peak * factor,
             energy: energy * factor,
-        };
-        FilteredWaveformBin {
-            all: scaled(1.0),
-            low: scaled(0.75),
-            mid: scaled(0.5),
-            high: scaled(0.25),
-        }
+        })
     }
 
     pub(crate) fn assert_near(actual: f32, expected: f32) {
-        assert!((actual - expected).abs() < 1e-6, "{actual} <> {expected}");
+        assert_near_by(actual, expected, 1e-6);
+    }
+
+    pub(crate) fn assert_near_by(actual: f32, expected: f32, tolerance: f32) {
+        assert!(
+            (actual - expected).abs() < tolerance,
+            "{actual} <> {expected}"
+        );
+    }
+
+    pub(crate) fn assert_bin_near(actual: FilteredWaveformBin, expected: FilteredWaveformBin) {
+        for (actual, expected) in actual.into_array().into_iter().zip(expected.into_array()) {
+            assert_near(actual.peak, expected.peak);
+            assert_near(actual.energy, expected.energy);
+        }
     }
 
     #[test]
@@ -299,7 +313,7 @@ pub(crate) mod tests {
         assert_eq!(packed.all.peak, WaveformVal(255));
         assert_eq!(packed.high.energy, WaveformVal(0));
         let restored = FilteredWaveformBin::from(packed);
-        assert!((restored.low.energy - unpacked.low.energy).abs() < 0.005);
+        assert_near_by(restored.low.energy, unpacked.low.energy, 0.005);
         assert_eq!(packed, restored.into());
     }
 
@@ -312,61 +326,42 @@ pub(crate) mod tests {
         ]);
         // sqrt((0.09 + 0.01 + 0.0) / 3)
         let energy = 0.182_574_19;
-        for (band, factor) in [
-            (merged.all, 1.0),
-            (merged.low, 0.75),
-            (merged.mid, 0.5),
-            (merged.high, 0.25),
-        ] {
-            assert_near(band.peak, factor * 0.8);
-            assert_near(band.energy, factor * energy);
-        }
+        assert_bin_near(merged, scaled_bin(0.8, energy));
         assert_eq!(
             FilteredWaveformBin::merge(&[]),
             FilteredWaveformBin::default()
         );
     }
 
+    fn flatness(low: f32, mid: f32, high: f32) -> f32 {
+        Bands {
+            all: 1.0,
+            low,
+            mid,
+            high,
+        }
+        .map(|energy| WaveformBin { peak: 0.0, energy })
+        .spectral_flatness()
+    }
+
     #[test]
     fn spectral_flatness_of_power() {
         // Independent of the scale, even for tiny values
-        for scale in [1.0, 1e-3, 1e-30] {
-            let bin = |energy: f32| WaveformBin {
-                peak: 0.0,
-                energy: energy * scale,
-            };
-            let flatness = |low, mid, high| {
-                FilteredWaveformBin {
-                    all: bin(1.0),
-                    low: bin(low),
-                    mid: bin(mid),
-                    high: bin(high),
-                }
-                .spectral_flatness()
-            };
+        for scale in [1.0f32, 1e-3, 1e-30] {
+            let scaled = |low, mid, high| flatness(low * scale, mid * scale, high * scale);
             // cbrt(1 * 0.01 * 0.01) / ((1 + 0.01 + 0.01) / 3)
-            assert!((flatness(1.0, 0.1, 0.1) - 0.136_516).abs() < 1e-5);
-            assert!((flatness(0.1, 0.1, 1.0) - 0.136_516).abs() < 1e-5);
-            assert_eq!(flatness(1.0, 0.5, 0.0), 0.0);
+            assert_near_by(scaled(1.0, 0.1, 0.1), 0.136_516, 1e-5);
+            assert_near_by(scaled(0.1, 0.1, 1.0), 0.136_516, 1e-5);
+            assert_eq!(scaled(1.0, 0.5, 0.0), 0.0);
         }
     }
 
     #[test]
     fn spectral_flatness_of_invalid_energy() {
-        let flatness = |low| {
-            let bin = |energy| WaveformBin { peak: 0.0, energy };
-            FilteredWaveformBin {
-                all: bin(1.0),
-                low: bin(low),
-                mid: bin(1.0),
-                high: bin(1.0),
-            }
-            .spectral_flatness()
-        };
         for low in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-            assert_eq!(flatness(low), 1.0);
+            assert_eq!(flatness(low, 1.0, 1.0), 1.0);
         }
-        assert_eq!(flatness(f32::MIN), 0.0);
+        assert_eq!(flatness(f32::MIN, 1.0, 1.0), 0.0);
     }
 
     #[test]

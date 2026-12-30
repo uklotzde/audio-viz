@@ -5,7 +5,7 @@ use std::fmt;
 
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
-use super::{Bands, FilteredWaveformBin, InputWeighting, WaveformBin, weighting::power_response};
+use super::{Bands, FilteredWaveformBin, InputWeighting, WaveformBin, response::power_response};
 
 // Only needed for default initialization.
 const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
@@ -183,21 +183,18 @@ fn run_cascade(filters: &mut [DirectForm2Transposed<f64>], sample: f64) -> f64 {
 // parallel lanes (auto-vectorized for baseline x86-64) was not measurably faster
 // than these scalar cascades. One minute of stereo audio takes about 0.1 s.
 #[derive(Debug)]
-struct ThreeBandFilterBank {
-    input: Vec<DirectForm2Transposed<f64>>,
-    low_lp: [DirectForm2Transposed<f64>; 2],
-    mid_bp: [DirectForm2Transposed<f64>; 4],
-    high_hp: [DirectForm2Transposed<f64>; 2],
+struct ThreeBandStages<T> {
+    input: Vec<T>,
+    low_lp: [T; 2],
+    mid_bp: [T; 4],
+    high_hp: [T; 2],
 }
 
 /// The coefficients of all filters in a [`ThreeBandFilterBank`]
-#[derive(Debug)]
-struct ThreeBandCoefficients {
-    input: Vec<Coefficients<f64>>,
-    low_lp: [Coefficients<f64>; 2],
-    mid_bp: [Coefficients<f64>; 4],
-    high_hp: [Coefficients<f64>; 2],
-}
+type ThreeBandCoefficients = ThreeBandStages<Coefficients<f64>>;
+
+/// The stateful filters of a single channel
+type ThreeBandFilterBank = ThreeBandStages<DirectForm2Transposed<f64>>;
 
 impl ThreeBandCoefficients {
     /// Both the sample rate and the frequencies must have been validated.
@@ -566,7 +563,10 @@ impl WaveformFilter {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use crate::{FilteredWaveformVal, normalize_bins, waveform::tests::assert_near};
+    use crate::{
+        FilteredWaveformVal, normalize_bins,
+        waveform::tests::{assert_near, assert_near_by},
+    };
 
     use super::*;
 
@@ -595,6 +595,10 @@ pub(crate) mod tests {
             let secs = f32::from(index) / DEFAULT_SAMPLE_RATE_HZ;
             (std::f32::consts::TAU * freq_hz * secs).sin()
         })
+    }
+
+    pub(crate) fn new_filter(config: WaveformFilterConfig) -> WaveformFilter {
+        WaveformFilter::new(config).expect("valid config")
     }
 
     fn new_err(config: WaveformFilterConfig) -> WaveformFilterConfigError {
@@ -653,15 +657,14 @@ pub(crate) mod tests {
     #[test]
     fn slow_filters_settle_to_zero() {
         for impulse in [1.0, 0.3, -0.7] {
-            let filter = WaveformFilter::new(WaveformFilterConfig {
+            let filter = new_filter(WaveformFilterConfig {
                 filter_freqs: ThreeBandFilterFreqConfig {
                     low_lp_hz: 20.0,
                     low_hp_hz: 20.0,
                     ..Default::default()
                 },
                 ..Default::default()
-            })
-            .unwrap();
+            });
             // Followed by 3 seconds of silence
             let samples = std::iter::once(impulse).chain(std::iter::repeat_n(0.0, 132_300));
             let bins = collect_bins(filter, samples);
@@ -721,31 +724,28 @@ pub(crate) mod tests {
         let loud = colors(1.0);
         // -80 dB
         let quiet = colors(0.0001);
-        assert!((loud.0 - quiet.0).abs() < 1e-3);
-        assert!((loud.1 - quiet.1).abs() < 1e-3);
-        assert!((loud.2 - quiet.2).abs() < 1e-3);
+        assert_near_by(quiet.0, loud.0, 1e-3);
+        assert_near_by(quiet.1, loud.1, 1e-3);
+        assert_near_by(quiet.2, loud.2, 1e-3);
     }
 
     /// The peak values of all bands for a full-scale sine wave
-    fn sine_peak(filter_freqs: ThreeBandFilterFreqConfig, freq_hz: f32) -> FilteredWaveformVal {
-        let filter = WaveformFilter::new(WaveformFilterConfig {
-            filter_freqs,
+    fn sine_peak(freq_hz: f32) -> FilteredWaveformVal {
+        let filter = new_filter(WaveformFilterConfig {
             // Each bin must cover at least half a period.
             bins_per_sec: 10.0,
             ..Default::default()
-        })
-        .unwrap();
+        });
         let bins = collect_bins(filter, sine(freq_hz));
         bins[bins.len() / 2].peak()
     }
 
     #[test]
     fn a_weighting_attenuates_bass() {
-        let filter = WaveformFilter::new(WaveformFilterConfig {
+        let filter = new_filter(WaveformFilterConfig {
             input_weighting: InputWeighting::A,
             ..Default::default()
-        })
-        .unwrap();
+        });
         let samples = sine(50.0)
             .zip(sine(1000.0))
             .map(|(a, b)| f32::midpoint(a, b));
@@ -818,12 +818,11 @@ pub(crate) mod tests {
 
     #[test]
     fn default_bands_separate_frequencies() {
-        let peak_at = |freq_hz| sine_peak(ThreeBandFilterFreqConfig::DEFAULT, freq_hz);
-        let peak = peak_at(50.0);
+        let peak = sine_peak(50.0);
         assert!(peak.all > 0.99 && peak.low > 0.99 && peak.mid < 0.02 && peak.high < 0.001);
-        let peak = peak_at(500.0);
+        let peak = sine_peak(500.0);
         assert!(peak.all > 0.99 && peak.low < 0.03 && peak.mid > 0.95 && peak.high < 0.04);
-        let peak = peak_at(8000.0);
+        let peak = sine_peak(8000.0);
         assert!(peak.all > 0.99 && peak.low < 0.001 && peak.mid < 0.01 && peak.high > 0.99);
     }
 
@@ -833,8 +832,8 @@ pub(crate) mod tests {
         let samples = sine(750.0).map(|sample| 0.5 * sample);
         let bins = collect_bins(WaveformFilter::default(), samples);
         for bin in bins {
-            assert!((bin.all.peak - 0.5).abs() < 0.001, "{}", bin.all.peak);
-            assert!((bin.all.energy - 0.5).abs() < 0.001, "{}", bin.all.energy);
+            assert_near_by(bin.all.peak, 0.5, 0.001);
+            assert_near_by(bin.all.energy, 0.5, 0.001);
         }
     }
 
@@ -864,11 +863,10 @@ pub(crate) mod tests {
         // Both integer and fractional numbers of samples per bin
         for bins_per_sec in [150.0, 170.0] {
             let bins = |num_samples, num_padding| {
-                let filter = WaveformFilter::new(WaveformFilterConfig {
+                let filter = new_filter(WaveformFilterConfig {
                     bins_per_sec,
                     ..Default::default()
-                })
-                .unwrap();
+                });
                 let frames = std::iter::repeat_n([0.5, -0.3], num_samples)
                     .chain(std::iter::repeat_n([0.0; 2], num_padding));
                 collect_frame_bins(filter, frames)
@@ -886,32 +884,19 @@ pub(crate) mod tests {
 
     #[test]
     fn slopes_of_adjacent_bands_are_symmetric() {
-        const LOW_MID_HZ: f32 = 200.0;
-        const MID_HIGH_HZ: f32 = 2000.0;
-        let peak = |freq_hz| {
-            sine_peak(
-                ThreeBandFilterFreqConfig {
-                    low_lp_hz: LOW_MID_HZ,
-                    low_hp_hz: LOW_MID_HZ,
-                    high_lp_hz: MID_HIGH_HZ,
-                    high_hp_hz: MID_HIGH_HZ,
-                },
-                freq_hz,
-            )
-        };
-        let assert_roughly = |actual: f32, expected: f32| {
-            assert!((actual - expected).abs() < 0.01, "{actual} <> {expected}");
-        };
+        const LOW_MID_HZ: f32 = DEFAULT_LOW_MID_CROSSOVER_HZ;
+        const MID_HIGH_HZ: f32 = DEFAULT_MID_HIGH_CROSSOVER_HZ;
+        let assert_roughly = |actual, expected| assert_near_by(actual, expected, 0.01);
         // -6 dB at the crossover frequencies
-        assert_roughly(peak(LOW_MID_HZ).low, 0.5);
-        assert_roughly(peak(LOW_MID_HZ).mid, 0.5);
-        assert_roughly(peak(MID_HIGH_HZ).mid, 0.5);
-        assert_roughly(peak(MID_HIGH_HZ).high, 0.5);
+        assert_roughly(sine_peak(LOW_MID_HZ).low, 0.5);
+        assert_roughly(sine_peak(LOW_MID_HZ).mid, 0.5);
+        assert_roughly(sine_peak(MID_HIGH_HZ).mid, 0.5);
+        assert_roughly(sine_peak(MID_HIGH_HZ).high, 0.5);
         // 4th order: 1 / (1 + 2^4) at a distance of one octave
-        assert_roughly(peak(LOW_MID_HZ / 2.0).mid, 1.0 / 17.0);
-        assert_roughly(peak(LOW_MID_HZ * 2.0).low, 1.0 / 17.0);
-        assert_roughly(peak(MID_HIGH_HZ / 2.0).high, 1.0 / 17.0);
-        assert_roughly(peak(MID_HIGH_HZ * 2.0).mid, 1.0 / 17.0);
+        assert_roughly(sine_peak(LOW_MID_HZ / 2.0).mid, 1.0 / 17.0);
+        assert_roughly(sine_peak(LOW_MID_HZ * 2.0).low, 1.0 / 17.0);
+        assert_roughly(sine_peak(MID_HIGH_HZ / 2.0).high, 1.0 / 17.0);
+        assert_roughly(sine_peak(MID_HIGH_HZ * 2.0).mid, 1.0 / 17.0);
     }
 
     #[test]
@@ -1020,11 +1005,10 @@ pub(crate) mod tests {
         assert_eq!(filter.bins_per_sec(), 150.0);
 
         // Limited by the minimum number of samples per bin
-        let filter = WaveformFilter::new(WaveformFilterConfig {
+        let filter = new_filter(WaveformFilterConfig {
             sample_rate_hz: 8000.0,
             ..Default::default()
-        })
-        .unwrap();
+        });
         assert_eq!(filter.samples_per_bin(), 64.0);
         assert_eq!(filter.bins_per_sec(), 125.0);
         assert_eq!(
@@ -1036,11 +1020,10 @@ pub(crate) mod tests {
     #[test]
     fn huge_bins_are_completed() {
         // More samples per bin than `f32` is able to count
-        let mut filter = WaveformFilter::new(WaveformFilterConfig {
+        let mut filter = new_filter(WaveformFilterConfig {
             bins_per_sec: 0.002,
             ..Default::default()
-        })
-        .unwrap();
+        });
         assert!(filter.samples_per_bin > 16_777_216.0);
         // Skip ahead instead of adding millions of samples.
         filter.pending_samples_count = filter.samples_per_bin.floor() - 1.0;
@@ -1051,7 +1034,7 @@ pub(crate) mod tests {
 
     #[test]
     fn low_band_level_with_low_cutoff_and_high_sample_rate() {
-        let filter = WaveformFilter::new(WaveformFilterConfig {
+        let filter = new_filter(WaveformFilterConfig {
             sample_rate_hz: 192_000.0,
             filter_freqs: ThreeBandFilterFreqConfig {
                 low_lp_hz: 20.0,
@@ -1059,12 +1042,11 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             ..Default::default()
-        })
-        .unwrap();
+        });
         // The low pass filter must settle to unity gain for a constant signal.
         let bins = collect_bins(filter, std::iter::repeat_n(0.25, 192_000));
         let bin = bins.last().unwrap();
-        assert!((bin.low.peak - bin.all.peak).abs() < 0.004);
-        assert!((bin.low.energy - bin.all.energy).abs() < 0.004);
+        assert_near_by(bin.low.peak, bin.all.peak, 0.004);
+        assert_near_by(bin.low.energy, bin.all.energy, 0.004);
     }
 }
