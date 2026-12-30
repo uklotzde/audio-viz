@@ -15,10 +15,6 @@ clippy:
     cargo clippy --locked --workspace --no-deps --all-targets -- -D warnings
     cargo clippy --locked --workspace --no-deps --all-targets --all-features -- -D warnings
 
-# Run cargo check for the WASM target with default features enabled
-check-wasm:
-    cargo check --locked --workspace --target wasm32-unknown-unknown
-
 # Run unit tests
 test:
     RUST_BACKTRACE=1 cargo test --locked --workspace -- --nocapture
@@ -29,7 +25,7 @@ setup:
     # Ignore rustup failures, because not everyone might use it
     rustup self update || true
     # cargo-edit is needed for `cargo upgrade`
-    cargo install just cargo-edit
+    cargo install just cargo-deny cargo-edit
     pip install -U pre-commit
     #pre-commit install --hook-type commit-msg --hook-type pre-commit
 
@@ -42,3 +38,7 @@ upgrade: setup
 # Run pre-commit hooks
 pre-commit:
     pre-commit run --all-files
+
+# Audit dependencies
+audit-dependencies:
+    cargo deny check

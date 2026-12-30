@@ -9,7 +9,7 @@ db-path = "~/.cargo/advisory-db"
 yanked = "deny"
 
 [licenses]
-allow = ["Apache-2.0", "MIT", "MPL-2.0"]
+allow = ["Apache-2.0", "MIT", "MPL-2.0", "Unicode-3.0"]
 
 [bans]
 multiple-versions = "allow"
