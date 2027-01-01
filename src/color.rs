@@ -254,7 +254,9 @@ const fn blend_radius(blend_secs: f64, vals_per_sec: f64) -> usize {
 /// as the height of the waveform. Only a mix of black palette colors remains
 /// black.
 ///
-/// Values with non-finite components (NaN or infinite) are treated as silence.
+/// Values with non-finite components (NaN or infinite) or a negative
+/// [`FilteredWaveformVal::all`] are treated as silence. Negative bands are
+/// treated as 0.
 #[must_use]
 pub fn blended_spectral_colors(
     vals: impl IntoIterator<Item = impl Borrow<FilteredWaveformVal>>,
@@ -282,9 +284,10 @@ pub fn blended_spectral_colors(
         .into_iter()
         .map(|val| {
             let val = *val.borrow();
-            // A single non-finite value would erase all adjacent colors. The bands
-            // are checked when mixing them.
-            if !val.all.is_finite() {
+            // A single non-finite value would erase all adjacent colors and a negative
+            // one would subtract its color from them. The bands are checked when
+            // mixing them.
+            if !val.all.is_finite() || val.all <= 0.0 {
                 return WeightedColor::default();
             }
             let Some(color) = mix_bands(val, gains, &palette) else {
@@ -770,6 +773,23 @@ mod tests {
                 assert_eq!(color(center, &UNMODIFIED), None, "{center:?}");
             }
         }
+    }
+
+    #[test]
+    fn negative_levels_are_silence() {
+        let valid = val(0.5, 0.0, 0.0);
+        let config = default_config();
+        let with_center =
+            |center| blended_spectral_colors([valid, center, valid], VALS_PER_SEC, &config);
+        let negative = FilteredWaveformVal {
+            all: -0.5,
+            ..val(0.0, 0.0, 0.5)
+        };
+        assert_eq!(
+            with_center(negative),
+            with_center(FilteredWaveformVal::default())
+        );
+        assert_eq!(color(negative, &config), None);
     }
 
     #[test]
