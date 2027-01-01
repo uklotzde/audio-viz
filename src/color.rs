@@ -10,6 +10,7 @@ use super::{Bands, FilteredWaveformVal, WaveformFilter};
 /// The color of each frequency band
 ///
 /// All colors are sRGB (red, green, blue) with components in the range `0..=1`.
+/// Values out of range are clamped and NaN is treated as 0.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpectralPalette {
     pub low: (f32, f32, f32),
@@ -397,9 +398,12 @@ fn saturate(color: [f64; 3], white_reduction: f32) -> [f32; 3] {
     color.map(|component| (component - white) / (1.0 - white))
 }
 
+/// Components out of range are clamped and NaN is treated as 0.
+///
 /// <https://en.wikipedia.org/wiki/SRGB>
 fn linear_from_srgb(color: (f32, f32, f32)) -> [f32; 3] {
     <[f32; 3]>::from(color).map(|component| {
+        let component = clamp_to_unit_range(component);
         if component <= 0.040_45 {
             component / 12.92
         } else {
@@ -727,6 +731,29 @@ mod tests {
         ] {
             assert_eq!(color(invalid, 1.0), color(valid, 1.0), "{invalid}");
             assert_eq!(color(0.0, invalid), color(0.0, valid), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn invalid_palette_colors() {
+        let color = |component| {
+            let config = SpectralColorConfig {
+                palette: SpectralPalette {
+                    low: (0.5, component, 0.2),
+                    ..SpectralPalette::SOFT
+                },
+                ..default_config()
+            };
+            color(val(0.5, 0.2, 0.1), &config).unwrap()
+        };
+        for (invalid, valid) in [
+            (2.0, 1.0),
+            (f32::INFINITY, 1.0),
+            (-1.0, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+        ] {
+            assert_eq!(color(invalid), color(valid), "{invalid}");
         }
     }
 

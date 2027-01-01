@@ -46,8 +46,8 @@ Changes before version 0.12.0 are only documented by the
 - `normalize_bins()`, `downsample_bins()`, `loudest_bins()`, and `FilteredWaveformBin::merge()`
   treat non-finite values as silence. A single one of them could corrupt the whole waveform.
 - `blended_spectral_colors()` returns black instead of `None` for a mix of black palette colors.
-- `blended_spectral_colors()` clamps `white_reduction` and `brightness` to the range `0..=1` and
-  treats NaN as 0. The color components could be out of range or NaN.
+- `blended_spectral_colors()` clamps `white_reduction`, `brightness`, and the palette colors to the
+  range `0..=1` and treats NaN as 0. The resulting colors could be out of range or NaN.
 - `blended_spectral_colors()` treats negative levels as silence. They corrupted adjacent colors.
 
 ## [0.12.0] - 2026-12-27
