@@ -511,9 +511,9 @@ impl WaveformFilter {
     /// peak and the average energy of all channels. In contrast to a mono
     /// downmix, channels with opposite phases do not cancel out each other.
     ///
-    /// All frames should contain the same number of channels. An empty frame
-    /// is treated as silence on all channels that have been added so far, or as
-    /// mono silence if there are none.
+    /// All frames should contain the same number of channels. Channels that have
+    /// been added so far, but are missing in a frame are treated as silence. An
+    /// empty frame is treated as mono silence if there are no channels yet.
     ///
     /// Non-finite samples (NaN or infinite) are treated as silence. All other
     /// samples are limited to the range `-4..=4` (about +12 dBFS), because
@@ -529,15 +529,9 @@ impl WaveformFilter {
             self.filter_banks
                 .push(ThreeBandFilterBank::new(&self.coefficients));
         }
-        let silent_channel_count = if frame.is_empty() {
-            self.filter_banks.len()
-        } else {
-            0
-        };
-        let samples = frame
-            .iter()
-            .copied()
-            .chain(std::iter::repeat_n(0.0, silent_channel_count));
+        // The filters of missing channels must not pause. Otherwise they would
+        // continue with an outdated state as soon as the channel returns.
+        let samples = frame.iter().copied().chain(std::iter::repeat(0.0));
         for (filter_bank, sample) in self.filter_banks.iter_mut().zip(samples) {
             self.filtered_accumulator
                 .add_sample(filter_bank.run(sample));
@@ -829,6 +823,19 @@ pub(crate) mod tests {
             collect_frame_bins(default_filter(), frames)
         };
         assert_eq!(bins(&[]), bins(&[0.0, 0.0]));
+    }
+
+    #[test]
+    fn missing_channels_are_silence() {
+        let bins = |short_frame: &[f32]| {
+            let signal = std::iter::repeat_n([0.5, -0.25].as_slice(), 147);
+            let frames = signal
+                .chain(std::iter::repeat_n(short_frame, 2940))
+                // The 2nd channel returns, but remains silent.
+                .chain(std::iter::repeat_n([0.1, 0.0].as_slice(), 147));
+            collect_frame_bins(default_filter(), frames)
+        };
+        assert_eq!(bins(&[0.1]), bins(&[0.1, 0.0]));
     }
 
     #[test]

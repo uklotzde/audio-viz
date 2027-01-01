@@ -39,6 +39,11 @@ Changes before version 0.12.0 are only documented by the
   `FilteredWaveformVal::spectral_rgb_color_all()`. Use `blended_spectral_colors()` instead, which
   results in different colors.
 
+### Fixed
+
+- `add_frame()` treats channels that are missing in a frame as silence. Their filters were paused,
+  which caused a burst when the channel returned and a wrong energy of the last bin.
+
 ## [0.12.0] - 2026-12-27
 
 ### Changed
