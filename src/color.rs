@@ -247,7 +247,8 @@ const fn blend_radius(blend_secs: f64, vals_per_sec: f64) -> usize {
 /// muddy transitions.
 ///
 /// All colors have the same brightness, because the loudness is already visible
-/// as the height of the waveform.
+/// as the height of the waveform. Only a mix of black palette colors remains
+/// black.
 ///
 /// Values with non-finite components (NaN or infinite) are treated as silence.
 #[must_use]
@@ -278,10 +279,16 @@ pub fn blended_spectral_colors(
             // A single non-finite value would erase all adjacent colors. The bands
             // are checked when mixing them.
             if !val.all.is_finite() {
-                return [0.0; 3];
+                return WeightedColor::default();
             }
-            mix_bands(val, gains, &palette)
-                .map(|component| f64::from(component) * f64::from(val.all))
+            let Some(color) = mix_bands(val, gains, &palette) else {
+                return WeightedColor::default();
+            };
+            let weight = f64::from(val.all);
+            WeightedColor {
+                weight,
+                components: color.map(|component| f64::from(component) * weight),
+            }
         })
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range
@@ -296,37 +303,52 @@ pub fn blended_spectral_colors(
                 .saturating_add(blend_radius)
                 .saturating_add(1)
                 .min(weighted_colors.len());
+            let mut weight_sum = 0.0;
             let mut sum = [0.0; 3];
             for (other, color) in weighted_colors[start..end].iter().enumerate() {
                 let proximity = proximities[index.abs_diff(start + other)];
-                for (sum, component) in sum.iter_mut().zip(color) {
+                let WeightedColor { weight, components } = color;
+                weight_sum += proximity * weight;
+                for (sum, component) in sum.iter_mut().zip(components) {
                     *sum += proximity * component;
                 }
             }
-            let saturated = saturate(sum, white_reduction.clamp(0.0, 1.0))?;
+            if weight_sum <= 0.0 {
+                // Only silence. The sum of the colors is not suitable for detecting
+                // this, because the palette might contain black.
+                return None;
+            }
+            let saturated = saturate(sum, white_reduction.clamp(0.0, 1.0));
             let color = saturated.map(|component| srgb_from_linear(component) * brightness);
             Some(color.into())
         })
         .collect()
 }
 
+/// A linear color that has been multiplied by its weight
+///
+/// The weight is 0 for silence.
+#[derive(Debug, Clone, Copy, Default)]
+struct WeightedColor {
+    weight: f64,
+    components: [f64; 3],
+}
+
 /// Mix the linear colors of all bands according to their squared, amplified values.
 ///
-/// Returns black for silence.
+/// Returns `None` for silence.
 fn mix_bands(
     val: FilteredWaveformVal,
     [low_gain, mid_gain, high_gain]: [f32; 3],
     palette: &[[f32; 3]; 3],
-) -> [f32; 3] {
+) -> Option<[f32; 3]> {
     let amplified = FilteredWaveformVal {
         low: val.low * low_gain,
         mid: val.mid * mid_gain,
         high: val.high * high_gain,
         ..val
     };
-    let Some(weights) = amplified.relative_band_powers() else {
-        return [0.0; 3];
-    };
+    let weights = amplified.relative_band_powers()?;
     let weight_sum = weights.iter().sum::<f32>();
     let mut mixed = [0.0; 3];
     for (weight, color) in weights.iter().zip(palette) {
@@ -334,25 +356,25 @@ fn mix_bands(
             *mixed += weight / weight_sum * component;
         }
     }
-    mixed
+    Some(mixed)
 }
 
 /// Reduce the white component and scale the strongest component to 1.
 ///
-/// Returns `None` for black.
-fn saturate(color: [f64; 3], white_reduction: f32) -> Option<[f32; 3]> {
+/// Black remains unchanged.
+fn saturate(color: [f64; 3], white_reduction: f32) -> [f32; 3] {
     let max = color.into_iter().fold(0.0, f64::max);
     if max <= 0.0 {
-        return None;
+        return [0.0; 3];
     }
     #[expect(clippy::cast_possible_truncation)]
     let color = color.map(|component| (component / max) as f32);
     let white = white_reduction * color.into_iter().fold(1.0, f32::min);
     if white >= 1.0 {
         // Perfectly white
-        return Some(color);
+        return color;
     }
-    Some(color.map(|component| (component - white) / (1.0 - white)))
+    color.map(|component| (component - white) / (1.0 - white))
 }
 
 /// <https://en.wikipedia.org/wiki/SRGB>
@@ -460,8 +482,7 @@ mod tests {
     fn gains_compensate_for_spectral_tilt() {
         let weights = |gains: SpectralGains| {
             let palette = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-            let [low, mid, high] = mix_bands(val(0.5, 0.25, 0.1), gains.normalized(), &palette);
-            Some((low, mid, high))
+            mix_bands(val(0.5, 0.25, 0.1), gains.normalized(), &palette).map(Into::into)
         };
         assert_near(weights(SpectralGains::UNITY), (0.775, 0.194, 0.031));
         assert_near(weights(default_config().gains), (0.500, 0.335, 0.165));
@@ -632,6 +653,26 @@ mod tests {
     }
 
     #[test]
+    fn black_is_not_silence() {
+        const BLACK: (f32, f32, f32) = (0.0, 0.0, 0.0);
+        let config = SpectralColorConfig {
+            palette: SpectralPalette {
+                low: BLACK,
+                ..SpectralPalette::PRIMARY
+            },
+            ..default_config()
+        };
+        let (low, high) = (val(0.5, 0.0, 0.0), val(0.0, 0.0, 0.5));
+        assert_eq!(color(low, &config), Some(BLACK));
+        assert_eq!(color(Default::default(), &config), None);
+        // Other bands and adjacent values are still visible.
+        assert_near(color(val(0.5, 0.0, 0.1), &config), (0.0, 0.0, 1.0));
+        for color in blended_spectral_colors([low, high], VALS_PER_SEC, &config) {
+            assert_near(color, (0.0, 0.0, 1.0));
+        }
+    }
+
+    #[test]
     fn white_reduction_increases_saturation() {
         let saturation = |white_reduction| {
             let config = SpectralColorConfig {
@@ -644,7 +685,7 @@ mod tests {
         assert!(saturation(0.0) < saturation(0.5));
         assert!(saturation(0.5) < saturation(1.0));
         // White must not become black or NaN.
-        assert_eq!(saturate([0.5; 3], 1.0), Some([1.0; 3]));
+        assert_eq!(saturate([0.5; 3], 1.0), [1.0; 3]);
     }
 
     #[test]
