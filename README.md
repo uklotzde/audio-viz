@@ -48,16 +48,16 @@ assert_eq!(100, colors.len());
 
 ## License
 
-Licensed under the Mozilla Public License 2.0 (MPL-2.0) (see [MPL-2.0.txt](LICENSES/MPL-2.0.txt) or
-<https://www.mozilla.org/MPL/2.0/>).
+Licensed under the Mozilla Public License 2.0 (MPL-2.0), see [MPL-2.0.txt](LICENSES/MPL-2.0.txt) or
+<https://www.mozilla.org/MPL/2.0/>.
 
 ### Contribution
 
 Any contribution intentionally submitted for inclusion in the work by you shall be licensed under
 the Mozilla Public License 2.0 (MPL-2.0).
 
-It is required to add the following header with the corresponding
-[SPDX short identifier](https://spdx.dev/ids/) to the top of each file:
+Add the following header with the corresponding [SPDX short identifier](https://spdx.dev/ids/) to
+the top of each file:
 
 ```text
 // SPDX-License-Identifier: MPL-2.0
