@@ -70,6 +70,19 @@ pub struct WaveformBin {
     pub energy: f32,
 }
 
+impl WaveformBin {
+    /// Replace non-finite values (NaN or infinite) with 0.
+    #[must_use]
+    pub(crate) fn non_finite_to_silence(self) -> Self {
+        let finite_or_zero = |val: f32| if val.is_finite() { val } else { 0.0 };
+        let Self { peak, energy } = self;
+        Self {
+            peak: finite_or_zero(peak),
+            energy: finite_or_zero(energy),
+        }
+    }
+}
+
 /// Peak and energy values of a single window
 ///
 /// Values might exceed 1. Either use [`normalize_bins()`](crate::normalize_bins)
@@ -125,6 +138,8 @@ impl FilteredWaveformBin {
     /// The result contains the maximum of the peak values and the root mean
     /// square of the energy values. All bins are supposed to cover the same
     /// number of samples. Returns an empty bin if the slice is empty.
+    ///
+    /// Non-finite values (NaN or infinite) are treated as silence.
     #[must_use]
     pub fn merge(bins: &[Self]) -> Self {
         let merge_band = |band: fn(&Self) -> WaveformBin| merge_band(bins.iter().map(band));
@@ -143,13 +158,19 @@ fn merge_band(bins: impl ExactSizeIterator<Item = WaveformBin>) -> WaveformBin {
     }
     #[expect(clippy::cast_precision_loss)]
     let count = bins.len() as f64;
-    let (peak, sum) = bins.fold((0.0f32, 0.0), |(peak, sum), bin| {
-        let energy = f64::from(bin.energy);
-        (peak.max(bin.peak), sum + energy * energy)
-    });
+    let (max_peak, sum) = bins.map(WaveformBin::non_finite_to_silence).fold(
+        (0.0f32, 0.0),
+        |(max_peak, sum), WaveformBin { peak, energy }| {
+            let energy = f64::from(energy);
+            (max_peak.max(peak), sum + energy * energy)
+        },
+    );
     #[expect(clippy::cast_possible_truncation)]
     let energy = (sum / count).sqrt() as f32;
-    WaveformBin { peak, energy }
+    WaveformBin {
+        peak: max_peak,
+        energy,
+    }
 }
 
 /// Compact representation of [`WaveformBin`]

@@ -43,6 +43,8 @@ Changes before version 0.12.0 are only documented by the
 
 - `add_frame()` treats channels that are missing in a frame as silence. Their filters were paused,
   which caused a burst when the channel returned and a wrong energy of the last bin.
+- `normalize_bins()`, `downsample_bins()`, `loudest_bins()`, and `FilteredWaveformBin::merge()`
+  treat non-finite values as silence. A single one of them could corrupt the whole waveform.
 
 ## [0.12.0] - 2026-12-27
 
