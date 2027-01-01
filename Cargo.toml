@@ -10,9 +10,10 @@ readme = "README.md"
 repository = "https://github.com/uklotzde/audio-viz"
 keywords = ["audio", "waveform", "visualization", "color"]
 categories = ["multimedia::audio"]
-rust-version = "1.101"
 edition = "2024"
 include = ["/src", "/README.md", "/LICENSES"]
+# The workflow `.github/workflows/rust-toolchains.yaml` extracts the version from this line.
+rust-version = "1.101"
 
 [dependencies]
 biquad = "0.6.0"
