@@ -45,6 +45,9 @@ Changes before version 0.12.0 are only documented by the
   which caused a burst when the channel returned and a wrong energy of the last bin.
 - `normalize_bins()`, `downsample_bins()`, `loudest_bins()`, and `FilteredWaveformBin::merge()`
   treat non-finite values as silence. A single one of them could corrupt the whole waveform.
+- The same functions treat negative values as silence. `downsample_bins()` and
+  `FilteredWaveformBin::merge()` turned negative energy values into positive ones, while
+  `normalize_bins()` and `loudest_bins()` could return negative values.
 - `blended_spectral_colors()` returns black instead of `None` for a mix of black palette colors.
 - `blended_spectral_colors()` clamps `white_reduction`, `brightness`, and the palette colors to the
   range `0..=1` and treats NaN as 0. The resulting colors could be out of range or NaN.

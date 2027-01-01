@@ -66,13 +66,13 @@ pub struct WaveformBin {
 }
 
 impl WaveformBin {
-    /// Replace non-finite values (NaN or infinite) with 0.
+    /// Replace negative and non-finite values (NaN or infinite) with 0.
     #[must_use]
-    pub(crate) const fn non_finite_to_silence(self) -> Self {
+    pub(crate) const fn invalid_to_silence(self) -> Self {
         let Self { peak, energy } = self;
         Self {
-            peak: finite_or_zero(peak),
-            energy: finite_or_zero(energy),
+            peak: finite_or_zero(peak).max(0.0),
+            energy: finite_or_zero(energy).max(0.0),
         }
     }
 }
@@ -139,7 +139,7 @@ impl FilteredWaveformBin {
     /// square of the energy values. All bins are supposed to cover the same
     /// number of samples. Returns an empty bin if the slice is empty.
     ///
-    /// Non-finite values (NaN or infinite) are treated as silence.
+    /// Negative and non-finite values (NaN or infinite) are treated as silence.
     #[must_use]
     pub fn merge(bins: &[Self]) -> Self {
         if bins.is_empty() {
@@ -149,7 +149,7 @@ impl FilteredWaveformBin {
         let count = bins.len() as f64;
         let mut merged = Bands::<(f32, f64)>::default();
         for bin in bins {
-            let bin = bin.map(WaveformBin::non_finite_to_silence);
+            let bin = bin.map(WaveformBin::invalid_to_silence);
             for ((max_peak, sum), band) in merged.each_mut().into_iter().zip(bin.into_array()) {
                 let WaveformBin { peak, energy } = band;
                 *max_peak = max_peak.max(peak);
@@ -303,6 +303,15 @@ pub(crate) mod tests {
         assert_eq!(
             FilteredWaveformBin::merge(&[]),
             FilteredWaveformBin::default()
+        );
+    }
+
+    #[test]
+    fn merging_treats_negative_values_as_silence() {
+        let bins = |invalid| [scaled_bin(0.4, 0.3), scaled_bin(invalid, invalid)];
+        assert_eq!(
+            FilteredWaveformBin::merge(&bins(-0.5)),
+            FilteredWaveformBin::merge(&bins(0.0))
         );
     }
 

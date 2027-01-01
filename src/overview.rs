@@ -11,7 +11,8 @@ use super::{FilteredWaveformBin, WaveformBin};
 /// Returns at most `max_bins` bins. All bins are preserved if there are
 /// fewer than that.
 ///
-/// Non-finite values (NaN or infinite) are treated as silence and replaced with 0.
+/// Negative and non-finite values (NaN or infinite) are treated as silence and
+/// replaced with 0.
 #[must_use]
 pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<FilteredWaveformBin> {
     sections(bins, bins.len().min(max_bins))
@@ -25,7 +26,8 @@ pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<Fil
 /// Bins are repeated when displaying more columns than bins. Always returns
 /// `num_columns` bins, which are empty if there are no bins to select from.
 ///
-/// Non-finite values (NaN or infinite) are treated as silence and replaced with 0.
+/// Negative and non-finite values (NaN or infinite) are treated as silence and
+/// replaced with 0.
 #[must_use]
 pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<FilteredWaveformBin> {
     sections(bins, num_columns)
@@ -34,7 +36,7 @@ pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<Fil
             // would return the last one, which might have a different color.
             section
                 .iter()
-                .map(|bin| bin.map(WaveformBin::non_finite_to_silence))
+                .map(|bin| bin.map(WaveformBin::invalid_to_silence))
                 .reduce(|loudest, bin| {
                     if bin.all.energy > loudest.all.energy {
                         bin
@@ -79,13 +81,14 @@ const fn start_of_section(len: usize, num_sections: usize, index: usize) -> usiz
 /// If the number of bins is reduced by [`downsample_bins()`], then normalize the
 /// resulting bins and not the original ones. Silence remains unchanged.
 ///
-/// Non-finite values (NaN or infinite) are treated as silence and replaced with 0.
+/// Negative and non-finite values (NaN or infinite) are treated as silence and
+/// replaced with 0.
 pub fn normalize_bins(bins: &mut [FilteredWaveformBin]) {
     let mut max = WaveformBin::default();
     for bin in bins.iter_mut() {
         // A single non-finite value would otherwise affect the maximum and
         // thereby all bins.
-        *bin = bin.map(WaveformBin::non_finite_to_silence);
+        *bin = bin.map(WaveformBin::invalid_to_silence);
         max.peak = max.peak.max(bin.all.peak);
         max.energy = max.energy.max(bin.all.energy);
     }
@@ -198,9 +201,9 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_values_are_silence() {
+    fn invalid_values_are_silence() {
         let silence = bin(0.0, 0.0);
-        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -0.75] {
             let invalid = bin(invalid, invalid);
             let bins = [bin(0.5, 0.5), invalid, bin(0.25, 0.25)];
 
@@ -223,12 +226,14 @@ mod tests {
     }
 
     #[test]
-    fn non_finite_values_do_not_affect_other_bands() {
-        let mut bins = [bin(0.5, 0.5)];
-        bins[0].low.peak = f32::NAN;
-        normalize_bins(&mut bins);
-        let mut expected = bin(1.0, 1.0);
-        expected.low.peak = 0.0;
-        assert_eq!(bins, [expected]);
+    fn invalid_values_do_not_affect_other_bands() {
+        for invalid in [f32::NAN, -0.5] {
+            let mut bins = [bin(0.5, 0.5)];
+            bins[0].low.peak = invalid;
+            normalize_bins(&mut bins);
+            let mut expected = bin(1.0, 1.0);
+            expected.low.peak = 0.0;
+            assert_eq!(bins, [expected]);
+        }
     }
 }
