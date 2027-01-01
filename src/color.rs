@@ -174,11 +174,15 @@ pub struct SpectralColorConfig {
     /// How much of the white component is removed in the range `0..=1`
     ///
     /// Otherwise passages that cover all frequencies would appear almost white.
+    ///
+    /// Values out of range are clamped and NaN is treated as 0.
     pub white_reduction: f32,
 
     /// The strongest color component in the range `0..=1`
     ///
     /// Reduce the brightness for displaying waveforms on a bright background.
+    ///
+    /// Values out of range are clamped and NaN is treated as 0, i.e. black.
     pub brightness: f32,
 }
 
@@ -266,6 +270,8 @@ pub fn blended_spectral_colors(
     } = *config;
     let blend_radius = blend_radius(blend_secs, vals_per_sec);
     let gains = gains.normalized();
+    let white_reduction = clamp_to_unit_range(white_reduction);
+    let brightness = clamp_to_unit_range(brightness);
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     // Explicit SIMD is not needed here and for blending below: The input has only
     // one value per displayed column. Even 9000 values take only about 1 ms with
@@ -318,11 +324,22 @@ pub fn blended_spectral_colors(
                 // this, because the palette might contain black.
                 return None;
             }
-            let saturated = saturate(sum, white_reduction.clamp(0.0, 1.0));
+            let saturated = saturate(sum, white_reduction);
             let color = saturated.map(|component| srgb_from_linear(component) * brightness);
             Some(color.into())
         })
         .collect()
+}
+
+/// Limit a value to the range `0..=1`.
+///
+/// Returns 0 for NaN.
+const fn clamp_to_unit_range(val: f32) -> f32 {
+    if val.is_nan() {
+        0.0
+    } else {
+        val.clamp(0.0, 1.0)
+    }
 }
 
 /// A linear color that has been multiplied by its weight
@@ -686,6 +703,28 @@ mod tests {
         assert!(saturation(0.5) < saturation(1.0));
         // White must not become black or NaN.
         assert_eq!(saturate([0.5; 3], 1.0), [1.0; 3]);
+    }
+
+    #[test]
+    fn invalid_brightness_and_white_reduction() {
+        let color = |white_reduction, brightness| {
+            let config = SpectralColorConfig {
+                white_reduction,
+                brightness,
+                ..UNMODIFIED
+            };
+            color(val(0.5, 0.4, 0.3), &config).unwrap()
+        };
+        for (invalid, valid) in [
+            (2.0, 1.0),
+            (f32::INFINITY, 1.0),
+            (-1.0, 0.0),
+            (f32::NEG_INFINITY, 0.0),
+            (f32::NAN, 0.0),
+        ] {
+            assert_eq!(color(invalid, 1.0), color(valid, 1.0), "{invalid}");
+            assert_eq!(color(0.0, invalid), color(0.0, valid), "{invalid}");
+        }
     }
 
     #[test]
