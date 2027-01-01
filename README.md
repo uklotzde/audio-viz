@@ -13,6 +13,8 @@ Tooling for colorful audio waveform visualization.
 
 - Analyzes streams of mono or multi-channel audio samples.
 - Provides peak, energy, spectral flatness, and an RGB color for each section of the waveform.
+- Splits the signal into low, mid, and high bands with configurable crossover frequencies. Adjacent
+  bands may overlap.
 - Blends colors smoothly, with customizable palettes and gains.
 - Creates normalized, fixed-width overviews of entire tracks.
 - Supports a compact format for storage.
@@ -21,20 +23,12 @@ Tooling for colorful audio waveform visualization.
 
 ```rust
 use audio_viz::{
-    SpectralColorConfig, WaveformFilter, WaveformFilterConfig, blended_spectral_colors,
+    FilteredWaveformBin, SpectralColorConfig, WaveformFilter, blended_spectral_colors,
     downsample_bins, normalize_bins,
 };
 
-let mut filter = WaveformFilter::new(WaveformFilterConfig {
-    sample_rate_hz: 48_000.0,
-    ..Default::default()
-})
-.expect("valid config");
-let color_config = SpectralColorConfig {
-    // The overview below has 100 columns for one second.
-    blend_radius: SpectralColorConfig::blend_radius_for(100.0),
-    ..SpectralColorConfig::for_filter(&filter)
-};
+let mut filter = WaveformFilter::new(48_000.0, Default::default()).expect("valid config");
+let color_config = SpectralColorConfig::for_filter(&filter);
 
 // Analyze one second of stereo silence.
 let mut bins = vec![];
@@ -46,8 +40,9 @@ bins.extend(filter.finish());
 // Create an overview and calculate the height and color of each column.
 let mut overview = downsample_bins(&bins, 100);
 normalize_bins(&mut overview);
-let energy = overview.iter().map(|bin| bin.energy()).collect::<Vec<_>>();
-let colors = blended_spectral_colors(&energy, &color_config);
+let energy = overview.iter().map(FilteredWaveformBin::energy);
+// 100 columns for one second
+let colors = blended_spectral_colors(energy, 100.0, &color_config);
 assert_eq!(100, colors.len());
 ```
 

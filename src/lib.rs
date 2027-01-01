@@ -22,7 +22,7 @@ mod response;
 mod waveform;
 pub use waveform::{
     FilteredWaveformBin, FilteredWaveformVal, PackedFilteredWaveformBin, PackedWaveformBin,
-    WaveformBin, WaveformVal,
+    PackedWaveformVal, WaveformBin,
 };
 
 mod weighting;

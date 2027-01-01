@@ -8,9 +8,6 @@ use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWO
 use super::{Bands, FilteredWaveformBin, InputWeighting, WaveformBin, response::power_response};
 
 // Only needed for default initialization.
-const DEFAULT_SAMPLE_RATE_HZ: f32 = 44_100.0;
-
-// Only needed for default initialization.
 //
 // Adopted from [Superpowered](https://docs.superpowered.com/reference/latest/analyzer)
 // which uses a resolution of 150 points/sec.
@@ -22,7 +19,7 @@ const MIN_SAMPLES_PER_BIN: f64 = 64.0;
 // Superpowered bands: 200/1600 Hz
 // [Superpowered](https://docs.superpowered.com/reference/latest/analyzer)
 //
-// Adjacent bands share the same crossover frequency and don't overlap, i.e.
+// By default, adjacent bands share the same crossover frequency and don't overlap, i.e.
 // both are attenuated by 6 dB (LR4) at this frequency.
 
 /// Crossover low/mid (low pass and high pass)
@@ -33,6 +30,10 @@ const DEFAULT_MID_HIGH_CROSSOVER_HZ: f32 = 2000.0;
 
 /// Crossover frequencies of the 3-band filter
 ///
+/// Adjacent bands share the same crossover frequency by default. Use different
+/// frequencies for overlapping bands, i.e. `low_hp_hz < low_lp_hz` for low/mid
+/// and `high_hp_hz < high_lp_hz` for mid/high.
+///
 /// Valid frequencies satisfy the following conditions:
 ///
 /// - `MIN_FREQ_HZ <= low_hp_hz <= low_lp_hz < high_hp_hz <= high_lp_hz <= MAX_FREQ_HZ`
@@ -41,9 +42,16 @@ const DEFAULT_MID_HIGH_CROSSOVER_HZ: f32 = 2000.0;
 /// Violations are reported by [`WaveformFilter::new()`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThreeBandFilterFreqConfig {
+    /// Upper end of the low band (low pass)
     pub low_lp_hz: f32,
+
+    /// Lower end of the mid band (high pass)
     pub low_hp_hz: f32,
+
+    /// Upper end of the mid band (low pass)
     pub high_lp_hz: f32,
+
+    /// Lower end of the high band (high pass)
     pub high_hp_hz: f32,
 }
 
@@ -89,7 +97,9 @@ impl Default for ThreeBandFilterFreqConfig {
     }
 }
 
-/// Invalid [`WaveformFilterConfig`]
+/// Invalid sample rate or [`WaveformFilterConfig`]
+///
+/// Returned by [`WaveformFilter::new()`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum WaveformFilterConfigError {
@@ -349,12 +359,6 @@ impl FilteredWaveformBinAccumulator {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct WaveformFilterConfig {
-    /// Sample rate of the input signal
-    ///
-    /// Must be finite and greater than twice the highest filter frequency.
-    /// [`InputWeighting::A`] requires more than 2000 Hz in any case.
-    pub sample_rate_hz: f32,
-
     /// Requested number of bins per second
     ///
     /// Must be finite and positive.
@@ -378,7 +382,6 @@ pub struct WaveformFilterConfig {
 
 impl WaveformFilterConfig {
     pub const DEFAULT: Self = Self {
-        sample_rate_hz: DEFAULT_SAMPLE_RATE_HZ,
         bins_per_sec: DEFAULT_BINS_PER_SEC,
         input_weighting: InputWeighting::Flat,
         filter_freqs: ThreeBandFilterFreqConfig::DEFAULT,
@@ -387,18 +390,17 @@ impl WaveformFilterConfig {
     /// Effective, average number of samples per bin and channel
     ///
     /// See also: [`WaveformFilter::samples_per_bin()`]
-    fn samples_per_bin(&self) -> f64 {
-        (f64::from(self.sample_rate_hz) / f64::from(self.bins_per_sec)).max(MIN_SAMPLES_PER_BIN)
+    fn samples_per_bin(&self, sample_rate_hz: f32) -> f64 {
+        (f64::from(sample_rate_hz) / f64::from(self.bins_per_sec)).max(MIN_SAMPLES_PER_BIN)
     }
 
-    fn validate(&self) -> Result<(), WaveformFilterConfigError> {
+    fn validate(&self, sample_rate_hz: f32) -> Result<(), WaveformFilterConfigError> {
         let Self {
-            sample_rate_hz,
             bins_per_sec,
             input_weighting,
             filter_freqs,
         } = self;
-        if !sample_rate_hz.is_finite() || *sample_rate_hz <= 0.0 {
+        if !sample_rate_hz.is_finite() || sample_rate_hz <= 0.0 {
             return Err(WaveformFilterConfigError::InvalidSampleRate);
         }
         if !bins_per_sec.is_finite() || *bins_per_sec <= 0.0 {
@@ -406,7 +408,7 @@ impl WaveformFilterConfig {
         }
         filter_freqs.validate()?;
         let max_freq_hz = f64::from(filter_freqs.max_freq_hz()).max(input_weighting.max_freq_hz());
-        if max_freq_hz >= f64::from(*sample_rate_hz) / 2.0 {
+        if max_freq_hz >= f64::from(sample_rate_hz) / 2.0 {
             return Err(WaveformFilterConfigError::SampleRateTooLow);
         }
         Ok(())
@@ -431,21 +433,21 @@ pub struct WaveformFilter {
     filtered_accumulator: FilteredWaveformBinAccumulator,
 }
 
-impl Default for WaveformFilter {
-    fn default() -> Self {
-        Self::new(Default::default()).expect("valid default config")
-    }
-}
-
 impl WaveformFilter {
     /// Create a new filter
     ///
-    /// Returns an error if the configuration is invalid.
-    pub fn new(config: WaveformFilterConfig) -> Result<Self, WaveformFilterConfigError> {
-        config.validate()?;
-        let samples_per_bin = config.samples_per_bin();
+    /// The sample rate of the input signal must be finite and greater than twice
+    /// the highest filter frequency. [`InputWeighting::A`] requires more than
+    /// 2000 Hz in any case.
+    ///
+    /// Returns an error if the sample rate or the configuration is invalid.
+    pub fn new(
+        sample_rate_hz: f32,
+        config: WaveformFilterConfig,
+    ) -> Result<Self, WaveformFilterConfigError> {
+        config.validate(sample_rate_hz)?;
+        let samples_per_bin = config.samples_per_bin(sample_rate_hz);
         let WaveformFilterConfig {
-            sample_rate_hz,
             bins_per_sec: _,
             input_weighting,
             filter_freqs,
@@ -564,11 +566,13 @@ impl WaveformFilter {
 #[cfg(test)]
 pub(crate) mod tests {
     use crate::{
-        FilteredWaveformVal, normalize_bins,
+        FilteredWaveformVal, SpectralColorConfig, blended_spectral_colors, normalize_bins,
         waveform::tests::{assert_near, assert_near_by},
     };
 
     use super::*;
+
+    pub(crate) const SAMPLE_RATE_HZ: f32 = 44_100.0;
 
     fn collect_frame_bins(
         mut filter: WaveformFilter,
@@ -589,27 +593,31 @@ pub(crate) mod tests {
         collect_frame_bins(filter, samples.into_iter().map(|sample| [sample]))
     }
 
-    /// 1 second of a full-scale sine wave with the default sample rate
+    /// 1 second of a full-scale sine wave with [`SAMPLE_RATE_HZ`]
     fn sine(freq_hz: f32) -> impl Iterator<Item = f32> {
         (0..44_100u16).map(move |index| {
-            let secs = f32::from(index) / DEFAULT_SAMPLE_RATE_HZ;
+            let secs = f32::from(index) / SAMPLE_RATE_HZ;
             (std::f32::consts::TAU * freq_hz * secs).sin()
         })
     }
 
-    pub(crate) fn new_filter(config: WaveformFilterConfig) -> WaveformFilter {
-        WaveformFilter::new(config).expect("valid config")
+    pub(crate) fn new_filter(sample_rate_hz: f32, config: WaveformFilterConfig) -> WaveformFilter {
+        WaveformFilter::new(sample_rate_hz, config).expect("valid config")
     }
 
-    fn new_err(config: WaveformFilterConfig) -> WaveformFilterConfigError {
-        WaveformFilter::new(config).expect_err("invalid config")
+    pub(crate) fn default_filter() -> WaveformFilter {
+        new_filter(SAMPLE_RATE_HZ, Default::default())
+    }
+
+    fn new_err(sample_rate_hz: f32, config: WaveformFilterConfig) -> WaveformFilterConfigError {
+        WaveformFilter::new(sample_rate_hz, config).expect_err("invalid config")
     }
 
     #[test]
     fn non_finite_samples_are_silence() {
         for sample in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
             let samples = std::iter::once(sample).chain(std::iter::repeat_n(0.0, 1000));
-            let bins = collect_bins(WaveformFilter::default(), samples);
+            let bins = collect_bins(default_filter(), samples);
             assert!(bins.len() > 1);
             for bin in bins {
                 assert_eq!(bin, FilteredWaveformBin::default());
@@ -620,7 +628,7 @@ pub(crate) mod tests {
     #[test]
     fn filter_state_decays_to_zero_without_subnormals() {
         let mut filter_bank = ThreeBandFilterBank::new(&ThreeBandCoefficients::new(
-            DEFAULT_SAMPLE_RATE_HZ,
+            SAMPLE_RATE_HZ,
             InputWeighting::A,
             &ThreeBandFilterFreqConfig::DEFAULT,
         ));
@@ -657,14 +665,17 @@ pub(crate) mod tests {
     #[test]
     fn slow_filters_settle_to_zero() {
         for impulse in [1.0, 0.3, -0.7] {
-            let filter = new_filter(WaveformFilterConfig {
-                filter_freqs: ThreeBandFilterFreqConfig {
-                    low_lp_hz: 20.0,
-                    low_hp_hz: 20.0,
+            let filter = new_filter(
+                SAMPLE_RATE_HZ,
+                WaveformFilterConfig {
+                    filter_freqs: ThreeBandFilterFreqConfig {
+                        low_lp_hz: 20.0,
+                        low_hp_hz: 20.0,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
-                ..Default::default()
-            });
+            );
             // Followed by 3 seconds of silence
             let samples = std::iter::once(impulse).chain(std::iter::repeat_n(0.0, 132_300));
             let bins = collect_bins(filter, samples);
@@ -676,7 +687,7 @@ pub(crate) mod tests {
     fn extreme_samples_are_limited() {
         // 3 complete bins
         let samples = [f32::MAX, f32::MIN].into_iter().cycle().take(882);
-        for bin in collect_bins(WaveformFilter::default(), samples) {
+        for bin in collect_bins(default_filter(), samples) {
             assert_eq!(bin.all.peak, MAX_SAMPLE_LEVEL);
             assert_near(bin.all.energy, MAX_SAMPLE_LEVEL * std::f32::consts::SQRT_2);
             for WaveformBin { peak, energy } in bin.into_array() {
@@ -691,7 +702,7 @@ pub(crate) mod tests {
         for corrupt in [1e10, -1e10, f32::MAX] {
             let mut samples = sine(750.0).collect::<Vec<_>>();
             samples[22_050] = corrupt;
-            let mut bins = collect_bins(WaveformFilter::default(), samples);
+            let mut bins = collect_bins(default_filter(), samples);
             normalize_bins(&mut bins);
             for bin in bins {
                 assert!(bin.all.peak > 0.2, "{}", bin.all.peak);
@@ -705,7 +716,7 @@ pub(crate) mod tests {
         // The RMS of a square wave equals its peak.
         // 3 complete bins
         let samples = [1.5, -1.5].into_iter().cycle().take(882);
-        for bin in collect_bins(WaveformFilter::default(), samples) {
+        for bin in collect_bins(default_filter(), samples) {
             assert_eq!(bin.all.peak, 1.5);
             assert_near(bin.all.energy, 1.5 * std::f32::consts::SQRT_2);
         }
@@ -713,13 +724,17 @@ pub(crate) mod tests {
 
     #[test]
     fn quiet_signals_keep_their_color() {
+        let filter = default_filter();
+        let vals_per_sec = filter.bins_per_sec();
+        let config = SpectralColorConfig::for_filter(&filter);
         let colors = |gain: f32| {
             let samples = sine(60.0)
                 .zip(sine(600.0))
                 .zip(sine(6000.0))
                 .map(|((low, mid), high)| gain * (0.5 * low + 0.3 * mid + 0.1 * high));
-            let bins = collect_bins(WaveformFilter::default(), samples);
-            bins[bins.len() / 2].peak().spectral_rgb_color()
+            let bins = collect_bins(default_filter(), samples);
+            let peak = bins[bins.len() / 2].peak();
+            blended_spectral_colors([peak], vals_per_sec, &config)[0].expect("color")
         };
         let loud = colors(1.0);
         // -80 dB
@@ -731,21 +746,27 @@ pub(crate) mod tests {
 
     /// The peak values of all bands for a full-scale sine wave
     fn sine_peak(freq_hz: f32) -> FilteredWaveformVal {
-        let filter = new_filter(WaveformFilterConfig {
-            // Each bin must cover at least half a period.
-            bins_per_sec: 10.0,
-            ..Default::default()
-        });
+        let filter = new_filter(
+            SAMPLE_RATE_HZ,
+            WaveformFilterConfig {
+                // Each bin must cover at least half a period.
+                bins_per_sec: 10.0,
+                ..Default::default()
+            },
+        );
         let bins = collect_bins(filter, sine(freq_hz));
         bins[bins.len() / 2].peak()
     }
 
     #[test]
     fn a_weighting_attenuates_bass() {
-        let filter = new_filter(WaveformFilterConfig {
-            input_weighting: InputWeighting::A,
-            ..Default::default()
-        });
+        let filter = new_filter(
+            SAMPLE_RATE_HZ,
+            WaveformFilterConfig {
+                input_weighting: InputWeighting::A,
+                ..Default::default()
+            },
+        );
         let samples = sine(50.0)
             .zip(sine(1000.0))
             .map(|(a, b)| f32::midpoint(a, b));
@@ -758,11 +779,8 @@ pub(crate) mod tests {
 
     #[test]
     fn identical_channels_equal_mono() {
-        let mono = collect_bins(WaveformFilter::default(), sine(100.0));
-        let stereo = collect_frame_bins(
-            WaveformFilter::default(),
-            sine(100.0).map(|sample| [sample; 2]),
-        );
+        let mono = collect_bins(default_filter(), sine(100.0));
+        let stereo = collect_frame_bins(default_filter(), sine(100.0).map(|sample| [sample; 2]));
         assert_eq!(mono.len(), stereo.len());
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
@@ -773,9 +791,9 @@ pub(crate) mod tests {
 
     #[test]
     fn opposite_phases_do_not_cancel_out() {
-        let mono = collect_bins(WaveformFilter::default(), sine(100.0));
+        let mono = collect_bins(default_filter(), sine(100.0));
         let stereo = collect_frame_bins(
-            WaveformFilter::default(),
+            default_filter(),
             sine(100.0).map(|sample| [sample, -sample]),
         );
         for (mono, stereo) in mono.iter().zip(&stereo) {
@@ -785,11 +803,8 @@ pub(crate) mod tests {
 
     #[test]
     fn single_channel_has_half_the_power() {
-        let mono = collect_bins(WaveformFilter::default(), sine(100.0));
-        let stereo = collect_frame_bins(
-            WaveformFilter::default(),
-            sine(100.0).map(|sample| [sample, 0.0]),
-        );
+        let mono = collect_bins(default_filter(), sine(100.0));
+        let stereo = collect_frame_bins(default_filter(), sine(100.0).map(|sample| [sample, 0.0]));
         for (mono, stereo) in mono.iter().zip(&stereo) {
             assert_eq!(mono.peak(), stereo.peak());
             let expected = mono.all.energy * std::f32::consts::FRAC_1_SQRT_2;
@@ -799,7 +814,7 @@ pub(crate) mod tests {
 
     #[test]
     fn empty_frames_are_silence() {
-        let mut filter = WaveformFilter::default();
+        let mut filter = default_filter();
         let bins = (0..=294)
             .filter_map(|_| filter.add_frame(&[]))
             .collect::<Vec<_>>();
@@ -811,7 +826,7 @@ pub(crate) mod tests {
         let bins = |silence: &[f32]| {
             let signal = std::iter::repeat_n([0.5, -0.25].as_slice(), 147);
             let frames = signal.chain(std::iter::repeat_n(silence, 294));
-            collect_frame_bins(WaveformFilter::default(), frames)
+            collect_frame_bins(default_filter(), frames)
         };
         assert_eq!(bins(&[]), bins(&[0.0, 0.0]));
     }
@@ -830,7 +845,7 @@ pub(crate) mod tests {
     fn energy_of_a_sine_wave_equals_its_peak() {
         // Exactly 5 periods per bin
         let samples = sine(750.0).map(|sample| 0.5 * sample);
-        let bins = collect_bins(WaveformFilter::default(), samples);
+        let bins = collect_bins(default_filter(), samples);
         for bin in bins {
             assert_near_by(bin.all.peak, 0.5, 0.001);
             assert_near_by(bin.all.energy, 0.5, 0.001);
@@ -839,12 +854,8 @@ pub(crate) mod tests {
 
     #[test]
     fn last_bin_is_incomplete() {
-        let bins = |num_samples| {
-            collect_bins(
-                WaveformFilter::default(),
-                std::iter::repeat_n(0.5, num_samples),
-            )
-        };
+        let bins =
+            |num_samples| collect_bins(default_filter(), std::iter::repeat_n(0.5, num_samples));
         assert_eq!(bins(0).len(), 0);
         assert_eq!(bins(1).len(), 1);
         assert_eq!(bins(294).len(), 1);
@@ -863,10 +874,13 @@ pub(crate) mod tests {
         // Both integer and fractional numbers of samples per bin
         for bins_per_sec in [150.0, 170.0] {
             let bins = |num_samples, num_padding| {
-                let filter = new_filter(WaveformFilterConfig {
-                    bins_per_sec,
-                    ..Default::default()
-                });
+                let filter = new_filter(
+                    SAMPLE_RATE_HZ,
+                    WaveformFilterConfig {
+                        bins_per_sec,
+                        ..Default::default()
+                    },
+                );
                 let frames = std::iter::repeat_n([0.5, -0.3], num_samples)
                     .chain(std::iter::repeat_n([0.0; 2], num_padding));
                 collect_frame_bins(filter, frames)
@@ -900,13 +914,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn adjacent_bands_may_overlap() {
+        let filter = || {
+            new_filter(
+                SAMPLE_RATE_HZ,
+                WaveformFilterConfig {
+                    // Each bin must cover at least half a period.
+                    bins_per_sec: 10.0,
+                    filter_freqs: ThreeBandFilterFreqConfig {
+                        low_hp_hz: 100.0,
+                        low_lp_hz: 400.0,
+                        high_hp_hz: 1000.0,
+                        high_lp_hz: 4000.0,
+                    },
+                    ..Default::default()
+                },
+            )
+        };
+        let peak = |freq_hz| {
+            let bins = collect_bins(filter(), sine(freq_hz));
+            bins[bins.len() / 2].peak()
+        };
+        // Both bands contain the frequencies in between.
+        let low_mid = peak(200.0);
+        assert!(low_mid.low > 0.9 && low_mid.mid > 0.9);
+        let mid_high = peak(2000.0);
+        assert!(mid_high.mid > 0.9 && mid_high.high > 0.9);
+    }
+
+    #[test]
     fn reject_invalid_sample_rate() {
         for sample_rate_hz in [0.0, -44_100.0, f32::NAN, f32::INFINITY] {
             assert_eq!(
-                new_err(WaveformFilterConfig {
-                    sample_rate_hz,
-                    ..Default::default()
-                }),
+                new_err(sample_rate_hz, Default::default()),
                 WaveformFilterConfigError::InvalidSampleRate
             );
         }
@@ -915,25 +955,15 @@ pub(crate) mod tests {
     #[test]
     fn reject_sample_rate_below_nyquist() {
         assert_eq!(
-            new_err(WaveformFilterConfig {
-                sample_rate_hz: 4000.0,
-                ..Default::default()
-            }),
+            new_err(4000.0, Default::default()),
             WaveformFilterConfigError::SampleRateTooLow
         );
-        assert!(
-            WaveformFilter::new(WaveformFilterConfig {
-                sample_rate_hz: 4001.0,
-                ..Default::default()
-            })
-            .is_ok()
-        );
+        assert!(WaveformFilter::new(4001.0, Default::default()).is_ok());
     }
 
     #[test]
     fn reject_sample_rate_too_low_for_a_weighting() {
-        let config = |sample_rate_hz, input_weighting| WaveformFilterConfig {
-            sample_rate_hz,
+        let config = |input_weighting| WaveformFilterConfig {
             input_weighting,
             filter_freqs: ThreeBandFilterFreqConfig {
                 high_hp_hz: 400.0,
@@ -944,22 +974,25 @@ pub(crate) mod tests {
         };
         for sample_rate_hz in [1000.0, 1200.0, 2000.0] {
             assert_eq!(
-                new_err(config(sample_rate_hz, InputWeighting::A)),
+                new_err(sample_rate_hz, config(InputWeighting::A)),
                 WaveformFilterConfigError::SampleRateTooLow
             );
-            assert!(WaveformFilter::new(config(sample_rate_hz, InputWeighting::Flat)).is_ok());
+            assert!(WaveformFilter::new(sample_rate_hz, config(InputWeighting::Flat)).is_ok());
         }
-        assert!(WaveformFilter::new(config(2001.0, InputWeighting::A)).is_ok());
+        assert!(WaveformFilter::new(2001.0, config(InputWeighting::A)).is_ok());
     }
 
     #[test]
     fn reject_invalid_bins_per_sec() {
         for bins_per_sec in [0.0, -1.0, f32::NAN, f32::INFINITY] {
             assert_eq!(
-                new_err(WaveformFilterConfig {
-                    bins_per_sec,
-                    ..Default::default()
-                }),
+                new_err(
+                    SAMPLE_RATE_HZ,
+                    WaveformFilterConfig {
+                        bins_per_sec,
+                        ..Default::default()
+                    }
+                ),
                 WaveformFilterConfigError::InvalidBinsPerSec
             );
         }
@@ -989,10 +1022,13 @@ pub(crate) mod tests {
             },
         ] {
             assert_eq!(
-                new_err(WaveformFilterConfig {
-                    filter_freqs,
-                    ..Default::default()
-                }),
+                new_err(
+                    SAMPLE_RATE_HZ,
+                    WaveformFilterConfig {
+                        filter_freqs,
+                        ..Default::default()
+                    }
+                ),
                 WaveformFilterConfigError::InvalidFilterFreqs
             );
         }
@@ -1000,15 +1036,12 @@ pub(crate) mod tests {
 
     #[test]
     fn effective_bins_per_sec() {
-        let filter = WaveformFilter::default();
+        let filter = default_filter();
         assert_eq!(filter.samples_per_bin(), 294.0);
         assert_eq!(filter.bins_per_sec(), 150.0);
 
         // Limited by the minimum number of samples per bin
-        let filter = new_filter(WaveformFilterConfig {
-            sample_rate_hz: 8000.0,
-            ..Default::default()
-        });
+        let filter = new_filter(8000.0, Default::default());
         assert_eq!(filter.samples_per_bin(), 64.0);
         assert_eq!(filter.bins_per_sec(), 125.0);
         assert_eq!(
@@ -1020,10 +1053,13 @@ pub(crate) mod tests {
     #[test]
     fn huge_bins_are_completed() {
         // More samples per bin than `f32` is able to count
-        let mut filter = new_filter(WaveformFilterConfig {
-            bins_per_sec: 0.002,
-            ..Default::default()
-        });
+        let mut filter = new_filter(
+            SAMPLE_RATE_HZ,
+            WaveformFilterConfig {
+                bins_per_sec: 0.002,
+                ..Default::default()
+            },
+        );
         assert!(filter.samples_per_bin > 16_777_216.0);
         // Skip ahead instead of adding millions of samples.
         filter.pending_samples_count = filter.samples_per_bin.floor() - 1.0;
@@ -1034,15 +1070,17 @@ pub(crate) mod tests {
 
     #[test]
     fn low_band_level_with_low_cutoff_and_high_sample_rate() {
-        let filter = new_filter(WaveformFilterConfig {
-            sample_rate_hz: 192_000.0,
-            filter_freqs: ThreeBandFilterFreqConfig {
-                low_lp_hz: 20.0,
-                low_hp_hz: 20.0,
+        let filter = new_filter(
+            192_000.0,
+            WaveformFilterConfig {
+                filter_freqs: ThreeBandFilterFreqConfig {
+                    low_lp_hz: 20.0,
+                    low_hp_hz: 20.0,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
-            ..Default::default()
-        });
+        );
         // The low pass filter must settle to unity gain for a constant signal.
         let bins = collect_bins(filter, std::iter::repeat_n(0.25, 192_000));
         let bin = bins.last().unwrap();

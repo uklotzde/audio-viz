@@ -11,7 +11,7 @@ repository = "https://github.com/uklotzde/audio-viz"
 keywords = ["audio", "waveform", "visualization", "color"]
 categories = ["multimedia::audio"]
 edition = "2024"
-include = ["/src", "/README.md", "/LICENSES"]
+include = ["/src", "/README.md", "/CHANGELOG.md", "/LICENSES"]
 # The workflow `.github/workflows/rust-toolchains.yaml` extracts the version from this line.
 rust-version = "1.101"
 

@@ -9,9 +9,9 @@ use super::Bands;
 /// for quiet signals. Do all calculations with `f32` values instead.
 #[derive(Debug, Clone, Copy, Eq, PartialEq, PartialOrd, Ord, Default)]
 #[repr(transparent)]
-pub struct WaveformVal(pub u8);
+pub struct PackedWaveformVal(pub u8);
 
-impl WaveformVal {
+impl PackedWaveformVal {
     /// Values outside of the range `0..=1` are clamped and NaN becomes 0.
     #[must_use]
     pub fn from_f32(val: f32) -> Self {
@@ -24,53 +24,12 @@ impl WaveformVal {
     pub fn to_f32(self) -> f32 {
         f32::from(self.0) / f32::from(u8::MAX)
     }
-
-    #[must_use]
-    pub const fn is_zero(self) -> bool {
-        self.0 == 0
-    }
-}
-
-impl From<WaveformVal> for u8 {
-    fn from(value: WaveformVal) -> Self {
-        value.0
-    }
 }
 
 /// Either the peak or the energy values of a [`FilteredWaveformBin`]
 pub type FilteredWaveformVal = Bands<f32>;
 
 impl FilteredWaveformVal {
-    /// RGB color with full brightness
-    #[must_use]
-    pub fn spectral_rgb_color(self) -> (f32, f32, f32) {
-        self.spectral_rgb_color_normalized(0.0)
-    }
-
-    /// RGB color with brightness limited by [`Self::all`]
-    #[must_use]
-    pub fn spectral_rgb_color_all(self) -> (f32, f32, f32) {
-        self.spectral_rgb_color_normalized(self.all)
-    }
-
-    #[must_use]
-    fn spectral_rgb_color_normalized(self, max: f32) -> (f32, f32, f32) {
-        let Self {
-            all: _,
-            low,
-            mid,
-            high,
-        } = self;
-        // The `max` value is used to control the brightness of the resulting color.
-        // Otherwise we would only reach the edges of the RGB space with one component
-        // always maxed out.
-        let denom = max.max(low).max(mid).max(high);
-        if denom == 0.0 {
-            return (0.0, 0.0, 0.0);
-        }
-        [low, mid, high].map(|band| band / denom).into()
-    }
-
     /// Squared values of the low, mid, and high band, relative to the strongest band
     ///
     /// Returns `None` for silence. Non-finite bands (NaN or infinite) are treated
@@ -196,16 +155,16 @@ fn merge_band(bins: impl ExactSizeIterator<Item = WaveformBin>) -> WaveformBin {
 /// Compact representation of [`WaveformBin`]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct PackedWaveformBin {
-    pub peak: WaveformVal,
-    pub energy: WaveformVal,
+    pub peak: PackedWaveformVal,
+    pub energy: PackedWaveformVal,
 }
 
 impl From<WaveformBin> for PackedWaveformBin {
     fn from(from: WaveformBin) -> Self {
         let WaveformBin { peak, energy } = from;
         Self {
-            peak: WaveformVal::from_f32(peak),
-            energy: WaveformVal::from_f32(energy),
+            peak: PackedWaveformVal::from_f32(peak),
+            energy: PackedWaveformVal::from_f32(energy),
         }
     }
 }
@@ -241,7 +200,9 @@ impl From<PackedFilteredWaveformBin> for FilteredWaveformBin {
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use super::{Bands, FilteredWaveformBin, PackedFilteredWaveformBin, WaveformBin, WaveformVal};
+    use super::{
+        Bands, FilteredWaveformBin, PackedFilteredWaveformBin, PackedWaveformVal, WaveformBin,
+    };
 
     /// A bin with different values in each band
     pub(crate) fn scaled_bin(peak: f32, energy: f32) -> FilteredWaveformBin {
@@ -277,26 +238,26 @@ pub(crate) mod tests {
 
     #[test]
     fn waveform_val_from_f32() {
-        assert_eq!(WaveformVal::from_f32(0.0), WaveformVal(0));
-        assert_eq!(WaveformVal::from_f32(0.25), WaveformVal(64));
-        assert_eq!(WaveformVal::from_f32(0.5), WaveformVal(128));
-        assert_eq!(WaveformVal::from_f32(0.75), WaveformVal(192));
-        assert_eq!(WaveformVal::from_f32(1.0), WaveformVal(255));
+        assert_eq!(PackedWaveformVal::from_f32(0.0), PackedWaveformVal(0));
+        assert_eq!(PackedWaveformVal::from_f32(0.25), PackedWaveformVal(64));
+        assert_eq!(PackedWaveformVal::from_f32(0.5), PackedWaveformVal(128));
+        assert_eq!(PackedWaveformVal::from_f32(0.75), PackedWaveformVal(192));
+        assert_eq!(PackedWaveformVal::from_f32(1.0), PackedWaveformVal(255));
     }
 
     #[test]
     fn waveform_val_to_from_f32() {
         for val in 0..=u8::MAX {
-            let val = WaveformVal(val);
-            assert_eq!(val, WaveformVal::from_f32(val.to_f32()));
+            let val = PackedWaveformVal(val);
+            assert_eq!(val, PackedWaveformVal::from_f32(val.to_f32()));
         }
     }
 
     #[test]
     fn waveform_val_from_f32_out_of_range() {
-        assert_eq!(WaveformVal::from_f32(-0.5), WaveformVal(0));
-        assert_eq!(WaveformVal::from_f32(1.5), WaveformVal(255));
-        assert_eq!(WaveformVal::from_f32(f32::NAN), WaveformVal(0));
+        assert_eq!(PackedWaveformVal::from_f32(-0.5), PackedWaveformVal(0));
+        assert_eq!(PackedWaveformVal::from_f32(1.5), PackedWaveformVal(255));
+        assert_eq!(PackedWaveformVal::from_f32(f32::NAN), PackedWaveformVal(0));
     }
 
     #[test]
@@ -310,8 +271,8 @@ pub(crate) mod tests {
             high: bin(0.3, 0.0),
         };
         let packed = PackedFilteredWaveformBin::from(unpacked);
-        assert_eq!(packed.all.peak, WaveformVal(255));
-        assert_eq!(packed.high.energy, WaveformVal(0));
+        assert_eq!(packed.all.peak, PackedWaveformVal(255));
+        assert_eq!(packed.high.energy, PackedWaveformVal(0));
         let restored = FilteredWaveformBin::from(packed);
         assert_near_by(restored.low.energy, unpacked.low.energy, 0.005);
         assert_eq!(packed, restored.into());
@@ -367,7 +328,7 @@ pub(crate) mod tests {
     #[test]
     fn spectral_flatness_one() {
         for val in 0..=u8::MAX {
-            let val = WaveformVal(val).to_f32();
+            let val = PackedWaveformVal(val).to_f32();
             let bin = WaveformBin {
                 peak: val,
                 energy: val,

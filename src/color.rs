@@ -3,6 +3,8 @@
 
 //! Pleasant colors for displaying waveforms.
 
+use std::borrow::Borrow;
+
 use super::{Bands, FilteredWaveformVal, WaveformFilter};
 
 /// The color of each frequency band
@@ -53,12 +55,6 @@ const INTEGRATION_STEPS: u32 = 256;
 /// Bands that are almost empty for extreme crossover frequencies or low sample
 /// rates would otherwise get huge gains that only amplify noise.
 const MAX_RELATIVE_GAIN: f64 = 32.0;
-
-/// The duration that is covered by blending colors on each side
-///
-/// 4 values for 150 values per second. See [`SpectralColorConfig::blend_radius_for()`]
-/// for the rationale.
-const BLEND_SECS: f64 = 4.0 / 150.0;
 
 /// The gain of each frequency band for mixing colors
 ///
@@ -167,12 +163,13 @@ pub struct SpectralColorConfig {
     /// of the waveform.
     pub gains: SpectralGains,
 
-    /// The number of adjacent values on each side for blending colors
+    /// The duration in seconds on each side for blending colors
     ///
-    /// Disable blending with 0.
+    /// Independent of the resolution, i.e. the same configuration is suitable
+    /// for both detailed and reduced waveforms.
     ///
-    /// Use [`Self::blend_radius_for()`] for calculating it from the resolution.
-    pub blend_radius: usize,
+    /// Disable blending with 0. Negative values and NaN are treated as 0.
+    pub blend_secs: f64,
 
     /// How much of the white component is removed in the range `0..=1`
     ///
@@ -186,30 +183,9 @@ pub struct SpectralColorConfig {
 }
 
 impl SpectralColorConfig {
-    /// Create a configuration for the values of a filter
+    /// Default for [`Self::blend_secs`], about 27 ms
     ///
-    /// Uses reasonable defaults for all values that don't depend on the filter
-    /// and calculates
-    ///
-    /// - [`Self::gains`] by [`SpectralGains::for_filter()`]
-    /// - [`Self::blend_radius`] by [`Self::blend_radius_for()`] for displaying one
-    ///   value per bin. Replace it after reducing the number of bins, e.g. by
-    ///   [`downsample_bins()`](crate::downsample_bins).
-    #[must_use]
-    pub fn for_filter(filter: &WaveformFilter) -> Self {
-        Self {
-            palette: SpectralPalette::default(),
-            gains: SpectralGains::for_filter(filter),
-            blend_radius: Self::blend_radius_for(filter.bins_per_sec()),
-            white_reduction: 0.8,
-            brightness: 1.0,
-        }
-    }
-
-    /// Calculate the [`Self::blend_radius`] for a resolution
-    ///
-    /// The radius is a number of values and not a duration. The result covers
-    /// about 27 ms on each side, independent of the resolution:
+    /// Covers 4 values on each side for 150 values per second:
     ///
     /// - Long enough to smooth the variations of the low band. Half a period of a
     ///   40 Hz tone takes 12.5 ms, but a single bin covers only 6.7 ms for 150 bins
@@ -217,27 +193,47 @@ impl SpectralColorConfig {
     /// - Short enough to separate the colors of successive notes, e.g. of a kick
     ///   and the following hi-hat. A sixteenth note at 128 BPM takes 117 ms.
     ///
-    /// Pass the number of values per second that are used for calculating colors:
+    /// Has no effect for less than about 19 values per second, e.g. for an
+    /// overview of a whole track, where each value already covers a longer
+    /// duration. Blending is then only a matter of taste.
+    pub const DEFAULT_BLEND_SECS: f64 = 4.0 / 150.0;
+
+    /// Create a configuration for the values of a filter
     ///
-    /// - One value per bin: [`WaveformFilter::bins_per_sec()`]
-    /// - Reduced number of bins, e.g. by [`downsample_bins()`](crate::downsample_bins):
-    ///   The number of values divided by their total duration in seconds
-    ///
-    /// Returns 0 for less than about 19 values per second, e.g. for an overview
-    /// of a whole track, where each value already covers a longer duration.
-    /// Blending is then only a matter of taste. Also returns 0 for invalid, i.e.
-    /// negative or NaN values.
+    /// Calculates [`Self::gains`] by [`SpectralGains::for_filter()`] and uses
+    /// reasonable defaults for all values that don't depend on the filter.
     #[must_use]
-    pub const fn blend_radius_for(vals_per_sec: f64) -> usize {
-        // The cast saturates and converts NaN to 0.
-        #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        {
-            (vals_per_sec * BLEND_SECS).round() as usize
+    pub fn for_filter(filter: &WaveformFilter) -> Self {
+        Self {
+            palette: SpectralPalette::default(),
+            gains: SpectralGains::for_filter(filter),
+            blend_secs: Self::DEFAULT_BLEND_SECS,
+            white_reduction: 0.8,
+            brightness: 1.0,
         }
     }
 }
 
+/// The number of adjacent values on each side for blending colors
+///
+/// Returns 0 for invalid, i.e. negative or NaN arguments.
+const fn blend_radius(blend_secs: f64, vals_per_sec: f64) -> usize {
+    // The cast saturates and converts NaN to 0.
+    #[expect(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+    {
+        (blend_secs * vals_per_sec).round() as usize
+    }
+}
+
 /// Calculate smoothly blended sRGB colors
+///
+/// Pass the resolution as the number of values per second:
+///
+/// - One value per bin: [`WaveformFilter::bins_per_sec()`]
+/// - Reduced number of bins, e.g. by [`downsample_bins()`](crate::downsample_bins):
+///   The number of values divided by their total duration in seconds
+///
+/// Colors are not blended if the resolution is invalid, i.e. negative or NaN.
 ///
 /// Returns a color for each value, i.e. for each column of the displayed
 /// waveform. The color is `None` if there is only silence nearby, disregarding
@@ -256,16 +252,18 @@ impl SpectralColorConfig {
 /// Values with non-finite components (NaN or infinite) are treated as silence.
 #[must_use]
 pub fn blended_spectral_colors(
-    vals: &[FilteredWaveformVal],
+    vals: impl IntoIterator<Item = impl Borrow<FilteredWaveformVal>>,
+    vals_per_sec: f64,
     config: &SpectralColorConfig,
 ) -> Vec<Option<(f32, f32, f32)>> {
     let SpectralColorConfig {
         palette,
         gains,
-        blend_radius,
+        blend_secs,
         white_reduction,
         brightness,
     } = *config;
+    let blend_radius = blend_radius(blend_secs, vals_per_sec);
     let gains = gains.normalized();
     let palette = [palette.low, palette.mid, palette.high].map(linear_from_srgb);
     // Explicit SIMD is not needed here and for blending below: The input has only
@@ -274,29 +272,30 @@ pub fn blended_spectral_colors(
     //
     // Uses `f64`, because the weighted sum of huge values would overflow `f32`.
     let weighted_colors = vals
-        .iter()
+        .into_iter()
         .map(|val| {
+            let val = *val.borrow();
             // A single non-finite value would erase all adjacent colors. The bands
             // are checked when mixing them.
             if !val.all.is_finite() {
                 return [0.0; 3];
             }
-            mix_bands(*val, gains, &palette)
+            mix_bands(val, gains, &palette)
                 .map(|component| f64::from(component) * f64::from(val.all))
         })
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range
     #[expect(clippy::cast_precision_loss)]
-    let proximities = (0..vals.len().min(blend_radius.saturating_add(1)))
+    let proximities = (0..weighted_colors.len().min(blend_radius.saturating_add(1)))
         .map(|distance| 1.0 - distance as f64 / (blend_radius as f64 + 1.0))
         .collect::<Vec<_>>();
-    (0..vals.len())
+    (0..weighted_colors.len())
         .map(|index| {
             let start = index.saturating_sub(blend_radius);
             let end = index
                 .saturating_add(blend_radius)
                 .saturating_add(1)
-                .min(vals.len());
+                .min(weighted_colors.len());
             let mut sum = [0.0; 3];
             for (other, color) in weighted_colors[start..end].iter().enumerate() {
                 let proximity = proximities[index.abs_diff(start + other)];
@@ -381,23 +380,26 @@ mod tests {
 
     use crate::{
         FilteredWaveformBin, InputWeighting, ThreeBandFilterFreqConfig, WaveformFilterConfig,
-        filter::tests::{collect_bins, new_filter},
+        filter::tests::{SAMPLE_RATE_HZ, collect_bins, default_filter, new_filter},
         waveform::tests::assert_near_by,
     };
 
     use super::*;
 
+    /// Resolution of the default filter
+    const VALS_PER_SEC: f64 = 150.0;
+
     const UNMODIFIED: SpectralColorConfig = SpectralColorConfig {
         palette: SpectralPalette::SOFT,
         gains: SpectralGains::UNITY,
-        blend_radius: 0,
+        blend_secs: 0.0,
         white_reduction: 0.0,
         brightness: 1.0,
     };
 
     /// Configuration for the default filter
     fn default_config() -> SpectralColorConfig {
-        SpectralColorConfig::for_filter(&WaveformFilter::default())
+        SpectralColorConfig::for_filter(&default_filter())
     }
 
     const fn val(low: f32, mid: f32, high: f32) -> FilteredWaveformVal {
@@ -410,7 +412,7 @@ mod tests {
     }
 
     fn color(val: FilteredWaveformVal, config: &SpectralColorConfig) -> Option<(f32, f32, f32)> {
-        let colors = blended_spectral_colors(&[val], config);
+        let colors = blended_spectral_colors([val], VALS_PER_SEC, config);
         assert_eq!(colors.len(), 1);
         colors[0]
     }
@@ -474,16 +476,19 @@ mod tests {
     #[test]
     fn gains_for_custom_crossovers() {
         let gains = |input_weighting, low_mid_hz, mid_high_hz| {
-            let filter = new_filter(WaveformFilterConfig {
-                filter_freqs: ThreeBandFilterFreqConfig {
-                    low_lp_hz: low_mid_hz,
-                    low_hp_hz: low_mid_hz,
-                    high_lp_hz: mid_high_hz,
-                    high_hp_hz: mid_high_hz,
+            let filter = new_filter(
+                SAMPLE_RATE_HZ,
+                WaveformFilterConfig {
+                    filter_freqs: ThreeBandFilterFreqConfig {
+                        low_lp_hz: low_mid_hz,
+                        low_hp_hz: low_mid_hz,
+                        high_lp_hz: mid_high_hz,
+                        high_hp_hz: mid_high_hz,
+                    },
+                    input_weighting,
+                    ..Default::default()
                 },
-                input_weighting,
-                ..Default::default()
-            });
+            );
             let SpectralGains { low, mid, high } = SpectralGains::for_filter(&filter);
             (low, mid, high)
         };
@@ -516,10 +521,7 @@ mod tests {
     #[test]
     fn gains_for_low_sample_rates() {
         let high_gain = |sample_rate_hz| {
-            let filter = new_filter(WaveformFilterConfig {
-                sample_rate_hz,
-                ..Default::default()
-            });
+            let filter = new_filter(sample_rate_hz, Default::default());
             SpectralGains::for_filter(&filter).high
         };
         // Almost not affected
@@ -553,10 +555,13 @@ mod tests {
             })
             .collect::<Vec<_>>();
         for input_weighting in [InputWeighting::Flat, InputWeighting::A] {
-            let filter = new_filter(WaveformFilterConfig {
-                input_weighting,
-                ..Default::default()
-            });
+            let filter = new_filter(
+                SAMPLE_RATE_HZ,
+                WaveformFilterConfig {
+                    input_weighting,
+                    ..Default::default()
+                },
+            );
             let gains = SpectralGains::for_filter(&filter);
             let bins = collect_bins(filter, samples.iter().copied());
             let energy = FilteredWaveformBin::merge(&bins[bins.len() / 2..]).energy();
@@ -586,9 +591,10 @@ mod tests {
         let vals = [val(0.5, 0.0, 0.0), val(0.0, 0.0, 0.5)];
         let blended = |config| {
             blended_spectral_colors(
-                &vals,
+                vals,
+                VALS_PER_SEC,
                 &SpectralColorConfig {
-                    blend_radius: 2,
+                    blend_secs: 2.0 / VALS_PER_SEC,
                     ..config
                 },
             )
@@ -615,7 +621,14 @@ mod tests {
     #[test]
     fn silence_has_no_color() {
         assert_eq!(color(Default::default(), &default_config()), None);
-        assert_eq!(blended_spectral_colors(&[], &default_config()), []);
+        assert_eq!(
+            blended_spectral_colors(
+                std::iter::empty::<FilteredWaveformVal>(),
+                VALS_PER_SEC,
+                &default_config()
+            ),
+            []
+        );
     }
 
     #[test]
@@ -638,7 +651,7 @@ mod tests {
     fn adjacent_colors_are_blended() {
         let mut vals = vec![val(0.5, 0.0, 0.0); 20];
         vals.extend([val(0.0, 0.0, 0.5); 20]);
-        let colors = blended_spectral_colors(&vals, &default_config())
+        let colors = blended_spectral_colors(&vals, VALS_PER_SEC, &default_config())
             .into_iter()
             .map(Option::unwrap)
             .collect::<Vec<_>>();
@@ -658,7 +671,8 @@ mod tests {
     fn non_finite_values_are_silence() {
         let valid = val(0.5, 0.2, 0.1);
         let config = default_config();
-        let with_center = |center| blended_spectral_colors(&[valid, center, valid], &config);
+        let with_center =
+            |center| blended_spectral_colors([valid, center, valid], VALS_PER_SEC, &config);
         let expected = with_center(FilteredWaveformVal::default());
         assert!(expected.iter().all(Option::is_some));
         for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
@@ -685,11 +699,11 @@ mod tests {
             ..val(f32::MAX, 0.0, 0.0)
         };
         let config = SpectralColorConfig {
-            blend_radius: 12,
+            blend_secs: 12.0 / VALS_PER_SEC,
             ..UNMODIFIED
         };
         let SpectralPalette { low, mid: _, high } = SpectralPalette::SOFT;
-        for color in blended_spectral_colors(&[extreme; 30], &config) {
+        for color in blended_spectral_colors([extreme; 30], VALS_PER_SEC, &config) {
             assert_near(color, low);
         }
         // Quiet values that are out of range are not affected.
@@ -699,7 +713,7 @@ mod tests {
         };
         let mut vals = vec![extreme; 20];
         vals.extend([quiet; 20]);
-        let colors = blended_spectral_colors(&vals, &config);
+        let colors = blended_spectral_colors(&vals, VALS_PER_SEC, &config);
         assert_near(colors[0], low);
         assert_near(colors[39], high);
     }
@@ -718,40 +732,48 @@ mod tests {
             (f64::INFINITY, usize::MAX),
         ] {
             assert_eq!(
-                SpectralColorConfig::blend_radius_for(vals_per_sec),
+                blend_radius(SpectralColorConfig::DEFAULT_BLEND_SECS, vals_per_sec),
                 expected,
                 "{vals_per_sec}"
             );
+        }
+        for blend_secs in [0.0, -1.0, f64::NAN] {
+            assert_eq!(blend_radius(blend_secs, VALS_PER_SEC), 0, "{blend_secs}");
         }
     }
 
     #[test]
     fn config_for_filter() {
-        for (sample_rate_hz, bins_per_sec, blend_radius) in [
+        for (sample_rate_hz, bins_per_sec, expected_radius) in [
             (44_100.0, 150.0, 4),
             (44_100.0, 300.0, 8),
             // Limited to 125 bins per second
             (8000.0, 300.0, 3),
         ] {
-            let filter = new_filter(WaveformFilterConfig {
+            let filter = new_filter(
                 sample_rate_hz,
-                bins_per_sec,
-                input_weighting: InputWeighting::A,
-                ..Default::default()
-            });
+                WaveformFilterConfig {
+                    bins_per_sec,
+                    input_weighting: InputWeighting::A,
+                    ..Default::default()
+                },
+            );
             let config = SpectralColorConfig::for_filter(&filter);
             assert_eq!(config.gains, SpectralGains::for_filter(&filter));
-            assert_eq!(config.blend_radius, blend_radius);
+            assert_eq!(
+                blend_radius(config.blend_secs, filter.bins_per_sec()),
+                expected_radius
+            );
         }
     }
 
     #[test]
     fn huge_blend_radius() {
         let config = SpectralColorConfig {
-            blend_radius: usize::MAX,
+            blend_secs: f64::INFINITY,
             ..default_config()
         };
-        let colors = blended_spectral_colors(&[val(0.5, 0.0, 0.0); 3], &config);
+        let colors = blended_spectral_colors([val(0.5, 0.0, 0.0); 3], VALS_PER_SEC, &config);
         assert!(colors.iter().all(Option::is_some));
     }
 }
