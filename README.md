@@ -11,22 +11,11 @@
 
 Tooling for colorful audio waveform visualization.
 
-- Analyzes streams of audio samples (mono or multi-channel), divided into windows.
-- Optional A-weighting for approximating the perceived loudness. Disabled by default, because it
-  nearly erases kicks from the waveform.
-- The results of filtered peak and energy values are stored in one _bin_ per window.
-- Each _bin_ is sufficient for calculating
-  - Peak
-  - Energy
-  - Spectral flatness
-  - Spectral RGB color
-- The colors of adjacent _bins_ could be blended smoothly, using a custom palette.
-- Gains for each frequency band prevent that the bass dominates the colors, without affecting the
-  height of the waveform. They could be customized or calculated from the filter.
-- Consecutive _bins_ could be merged for a fixed-width overview of a track.
-- The _bins_ of a track could be normalized according to the loudest one.
-- Each _bin_ could be packed into only 64 bits for storage. Values that exceed 1 are clamped, i.e.
-  normalize loud tracks beforehand.
+- Analyzes streams of mono or multi-channel audio samples.
+- Provides peak, energy, spectral flatness, and an RGB color for each section of the waveform.
+- Blends colors smoothly, with customizable palettes and gains.
+- Creates normalized, fixed-width overviews of entire tracks.
+- Supports a compact format for storage.
 
 ## Usage
 
@@ -66,12 +55,6 @@ assert_eq!(100, colors.len());
 
 Licensed under the Mozilla Public License 2.0 (MPL-2.0) (see [MPL-2.0.txt](LICENSES/MPL-2.0.txt) or
 <https://www.mozilla.org/MPL/2.0/>).
-
-Permissions of this copyleft license are conditioned on making available source code of licensed
-files and modifications of those files under the same license (or in certain cases, one of the GNU
-licenses). Copyright and license notices must be preserved. Contributors provide an express grant of
-patent rights. However, a larger work using the licensed work may be distributed under different
-terms and without source code for files added in the larger work.
 
 ### Contribution
 
