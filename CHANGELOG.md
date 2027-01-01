@@ -13,6 +13,8 @@ Changes before version 0.12.0 are only documented by the
 
 ## [Unreleased]
 
+## [0.13.0] - 2027-01-01
+
 ### Added
 
 - `SpectralColorConfig::DEFAULT_BLEND_SECS`.
@@ -67,5 +69,6 @@ Changes before version 0.12.0 are only documented by the
   panicking in debug builds.
 - `add_frame()` treats an empty frame as silence on all channels instead of only on the first one.
 
-[Unreleased]: https://github.com/uklotzde/audio-viz/compare/v0.12.0...HEAD
+[Unreleased]: https://github.com/uklotzde/audio-viz/compare/v0.13.0...HEAD
+[0.13.0]: https://github.com/uklotzde/audio-viz/compare/v0.12.0...v0.13.0
 [0.12.0]: https://github.com/uklotzde/audio-viz/compare/v0.11.0...v0.12.0
