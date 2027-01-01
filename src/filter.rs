@@ -5,7 +5,10 @@ use std::fmt;
 
 use biquad::{Biquad as _, Coefficients, DirectForm2Transposed, Hertz, Q_BUTTERWORTH_F64};
 
-use super::{Bands, FilteredWaveformBin, InputWeighting, WaveformBin, response::power_response};
+use super::{
+    Bands, FilteredWaveformBin, InputWeighting, WaveformBin, response::power_response,
+    waveform::finite_or_zero,
+};
 
 // Only needed for default initialization.
 //
@@ -138,7 +141,7 @@ impl std::error::Error for WaveformFilterConfigError {}
 
 fn new_coefficients(
     filter_type: biquad::Type<f64>,
-    sample_rate_hz: f32,
+    sample_rate_hz: f64,
     cutoff_hz: f32,
 ) -> Coefficients<f64> {
     let fs = Hertz::<f64>::from_hz(sample_rate_hz).expect("validated sample rate");
@@ -209,7 +212,7 @@ type ThreeBandFilterBank = ThreeBandStages<DirectForm2Transposed<f64>>;
 impl ThreeBandCoefficients {
     /// Both the sample rate and the frequencies must have been validated.
     fn new(
-        sample_rate_hz: f32,
+        sample_rate_hz: f64,
         input_weighting: InputWeighting,
         config: &ThreeBandFilterFreqConfig,
     ) -> Self {
@@ -224,7 +227,7 @@ impl ThreeBandCoefficients {
         let high_lp = new_coefficients(biquad::Type::LowPass, sample_rate_hz, high_lp_hz);
         let high_hp = new_coefficients(biquad::Type::HighPass, sample_rate_hz, high_hp_hz);
         Self {
-            input: input_weighting.sections(f64::from(sample_rate_hz)),
+            input: input_weighting.sections(sample_rate_hz),
             low_lp: [low_lp, low_lp],
             mid_bp: [low_hp, low_hp, high_lp, high_lp],
             high_hp: [high_hp, high_hp],
@@ -274,11 +277,7 @@ impl ThreeBandFilterBank {
     fn run(&mut self, sample: f32) -> Bands<f64> {
         // A single non-finite sample would permanently corrupt the state of
         // the recursive filters. Replace it with silence.
-        let sample = if sample.is_finite() {
-            sample.clamp(-MAX_SAMPLE_LEVEL, MAX_SAMPLE_LEVEL)
-        } else {
-            0.0
-        };
+        let sample = finite_or_zero(sample).clamp(-MAX_SAMPLE_LEVEL, MAX_SAMPLE_LEVEL);
         let Self {
             input,
             low_lp,
@@ -387,14 +386,7 @@ impl WaveformFilterConfig {
         filter_freqs: ThreeBandFilterFreqConfig::DEFAULT,
     };
 
-    /// Effective, average number of samples per bin and channel
-    ///
-    /// See also: [`WaveformFilter::samples_per_bin()`]
-    fn samples_per_bin(&self, sample_rate_hz: f32) -> f64 {
-        (f64::from(sample_rate_hz) / f64::from(self.bins_per_sec)).max(MIN_SAMPLES_PER_BIN)
-    }
-
-    fn validate(&self, sample_rate_hz: f32) -> Result<(), WaveformFilterConfigError> {
+    fn validate(&self, sample_rate_hz: f64) -> Result<(), WaveformFilterConfigError> {
         let Self {
             bins_per_sec,
             input_weighting,
@@ -408,7 +400,7 @@ impl WaveformFilterConfig {
         }
         filter_freqs.validate()?;
         let max_freq_hz = f64::from(filter_freqs.max_freq_hz()).max(input_weighting.max_freq_hz());
-        if max_freq_hz >= f64::from(sample_rate_hz) / 2.0 {
+        if max_freq_hz >= sample_rate_hz / 2.0 {
             return Err(WaveformFilterConfigError::SampleRateTooLow);
         }
         Ok(())
@@ -423,7 +415,7 @@ impl Default for WaveformFilterConfig {
 
 #[derive(Debug)]
 pub struct WaveformFilter {
-    sample_rate_hz: f32,
+    sample_rate_hz: f64,
     pending_samples_count: f64,
     samples_per_bin: f64,
     /// Shared by the filter banks of all channels
@@ -445,13 +437,14 @@ impl WaveformFilter {
         sample_rate_hz: f32,
         config: WaveformFilterConfig,
     ) -> Result<Self, WaveformFilterConfigError> {
+        let sample_rate_hz = f64::from(sample_rate_hz);
         config.validate(sample_rate_hz)?;
-        let samples_per_bin = config.samples_per_bin(sample_rate_hz);
         let WaveformFilterConfig {
-            bins_per_sec: _,
+            bins_per_sec,
             input_weighting,
             filter_freqs,
         } = config;
+        let samples_per_bin = (sample_rate_hz / f64::from(bins_per_sec)).max(MIN_SAMPLES_PER_BIN);
         Ok(Self {
             sample_rate_hz,
             pending_samples_count: 0.0,
@@ -480,12 +473,12 @@ impl WaveformFilter {
     /// Might be lower than the requested [`WaveformFilterConfig::bins_per_sec`].
     #[must_use]
     pub fn bins_per_sec(&self) -> f64 {
-        self.sample_rate_hz() / self.samples_per_bin
+        self.sample_rate_hz / self.samples_per_bin
     }
 
     /// Sample rate of the input signal
-    pub(crate) fn sample_rate_hz(&self) -> f64 {
-        f64::from(self.sample_rate_hz)
+    pub(crate) const fn sample_rate_hz(&self) -> f64 {
+        self.sample_rate_hz
     }
 
     /// The factors by which the filter changes the power of a frequency
@@ -493,7 +486,7 @@ impl WaveformFilter {
     /// Includes the input weighting.
     pub(crate) fn power_response(&self, freq_hz: f64) -> Bands<f64> {
         self.coefficients
-            .power_response(freq_hz / self.sample_rate_hz())
+            .power_response(freq_hz / self.sample_rate_hz)
     }
 
     /// Add the next sample of a mono signal
@@ -622,7 +615,7 @@ pub(crate) mod tests {
     #[test]
     fn filter_state_decays_to_zero_without_subnormals() {
         let mut filter_bank = ThreeBandFilterBank::new(&ThreeBandCoefficients::new(
-            SAMPLE_RATE_HZ,
+            SAMPLE_RATE_HZ.into(),
             InputWeighting::A,
             &ThreeBandFilterFreqConfig::DEFAULT,
         ));
@@ -740,11 +733,19 @@ pub(crate) mod tests {
 
     /// The peak values of all bands for a full-scale sine wave
     fn sine_peak(freq_hz: f32) -> FilteredWaveformVal {
+        sine_peak_with(freq_hz, Default::default())
+    }
+
+    fn sine_peak_with(
+        freq_hz: f32,
+        filter_freqs: ThreeBandFilterFreqConfig,
+    ) -> FilteredWaveformVal {
         let filter = new_filter(
             SAMPLE_RATE_HZ,
             WaveformFilterConfig {
                 // Each bin must cover at least half a period.
                 bins_per_sec: 10.0,
+                filter_freqs,
                 ..Default::default()
             },
         );
@@ -922,25 +923,16 @@ pub(crate) mod tests {
 
     #[test]
     fn adjacent_bands_may_overlap() {
-        let filter = || {
-            new_filter(
-                SAMPLE_RATE_HZ,
-                WaveformFilterConfig {
-                    // Each bin must cover at least half a period.
-                    bins_per_sec: 10.0,
-                    filter_freqs: ThreeBandFilterFreqConfig {
-                        low_hp_hz: 100.0,
-                        low_lp_hz: 400.0,
-                        high_hp_hz: 1000.0,
-                        high_lp_hz: 4000.0,
-                    },
-                    ..Default::default()
+        let peak = |freq_hz| {
+            sine_peak_with(
+                freq_hz,
+                ThreeBandFilterFreqConfig {
+                    low_hp_hz: 100.0,
+                    low_lp_hz: 400.0,
+                    high_hp_hz: 1000.0,
+                    high_lp_hz: 4000.0,
                 },
             )
-        };
-        let peak = |freq_hz| {
-            let bins = collect_bins(filter(), sine(freq_hz));
-            bins[bins.len() / 2].peak()
         };
         // Both bands contain the frequencies in between.
         let low_mid = peak(200.0);

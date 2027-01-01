@@ -29,30 +29,25 @@ impl PackedWaveformVal {
 /// Either the peak or the energy values of a [`FilteredWaveformBin`]
 pub type FilteredWaveformVal = Bands<f32>;
 
-impl FilteredWaveformVal {
-    /// Squared values of the low, mid, and high band, relative to the strongest band
-    ///
-    /// Returns `None` for silence. Non-finite bands (NaN or infinite) are treated
-    /// as silence of all bands and negative bands as 0.
-    #[must_use]
-    pub(crate) fn relative_band_powers(self) -> Option<[f32; 3]> {
-        let Self {
-            all: _,
-            low,
-            mid,
-            high,
-        } = self;
-        let bands = [low, mid, high];
-        if !bands.into_iter().all(f32::is_finite) {
-            return None;
-        }
-        let max = low.max(mid).max(high);
-        if max <= 0.0 {
-            return None;
-        }
-        // Scale by the maximum first, because squaring tiny values would underflow.
-        Some(bands.map(|band| (band.max(0.0) / max).powi(2)))
+/// Squared values of the low, mid, and high band, relative to the strongest band
+///
+/// Returns `None` for silence. Non-finite bands (NaN or infinite) are treated
+/// as silence of all bands and negative bands as 0.
+pub(crate) fn relative_band_powers(bands: [f32; 3]) -> Option<[f32; 3]> {
+    if !bands.into_iter().all(f32::is_finite) {
+        return None;
     }
+    let max = bands.into_iter().fold(0.0, f32::max);
+    if max <= 0.0 {
+        return None;
+    }
+    // Scale by the maximum first, because squaring tiny values would underflow.
+    Some(bands.map(|band| (band.max(0.0) / max).powi(2)))
+}
+
+/// Replace a non-finite value (NaN or infinite) with 0, i.e. silence.
+pub(crate) const fn finite_or_zero(val: f32) -> f32 {
+    if val.is_finite() { val } else { 0.0 }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
@@ -73,8 +68,7 @@ pub struct WaveformBin {
 impl WaveformBin {
     /// Replace non-finite values (NaN or infinite) with 0.
     #[must_use]
-    pub(crate) fn non_finite_to_silence(self) -> Self {
-        let finite_or_zero = |val: f32| if val.is_finite() { val } else { 0.0 };
+    pub(crate) const fn non_finite_to_silence(self) -> Self {
         let Self { peak, energy } = self;
         Self {
             peak: finite_or_zero(peak),
@@ -123,7 +117,13 @@ impl FilteredWaveformBin {
     /// <https://en.wikipedia.org/wiki/Spectral_flatness>
     #[must_use]
     pub fn spectral_flatness(&self) -> f32 {
-        let Some([low, mid, high]) = self.energy().relative_band_powers() else {
+        let Bands {
+            all: _,
+            low,
+            mid,
+            high,
+        } = self.energy();
+        let Some([low, mid, high]) = relative_band_powers([low, mid, high]) else {
             // Perfectly flat spectrum.
             return 1.0;
         };
@@ -142,34 +142,25 @@ impl FilteredWaveformBin {
     /// Non-finite values (NaN or infinite) are treated as silence.
     #[must_use]
     pub fn merge(bins: &[Self]) -> Self {
-        let merge_band = |band: fn(&Self) -> WaveformBin| merge_band(bins.iter().map(band));
-        Self {
-            all: merge_band(|bin| bin.all),
-            low: merge_band(|bin| bin.low),
-            mid: merge_band(|bin| bin.mid),
-            high: merge_band(|bin| bin.high),
+        if bins.is_empty() {
+            return Default::default();
         }
-    }
-}
-
-fn merge_band(bins: impl ExactSizeIterator<Item = WaveformBin>) -> WaveformBin {
-    if bins.len() == 0 {
-        return Default::default();
-    }
-    #[expect(clippy::cast_precision_loss)]
-    let count = bins.len() as f64;
-    let (max_peak, sum) = bins.map(WaveformBin::non_finite_to_silence).fold(
-        (0.0f32, 0.0),
-        |(max_peak, sum), WaveformBin { peak, energy }| {
-            let energy = f64::from(energy);
-            (max_peak.max(peak), sum + energy * energy)
-        },
-    );
-    #[expect(clippy::cast_possible_truncation)]
-    let energy = (sum / count).sqrt() as f32;
-    WaveformBin {
-        peak: max_peak,
-        energy,
+        #[expect(clippy::cast_precision_loss)]
+        let count = bins.len() as f64;
+        let mut merged = Bands::<(f32, f64)>::default();
+        for bin in bins {
+            let bin = bin.map(WaveformBin::non_finite_to_silence);
+            for ((max_peak, sum), band) in merged.each_mut().into_iter().zip(bin.into_array()) {
+                let WaveformBin { peak, energy } = band;
+                *max_peak = max_peak.max(peak);
+                *sum += f64::from(energy).powi(2);
+            }
+        }
+        #[expect(clippy::cast_possible_truncation)]
+        merged.map(|(peak, sum)| WaveformBin {
+            peak,
+            energy: (sum / count).sqrt() as f32,
+        })
     }
 }
 
@@ -350,17 +341,7 @@ pub(crate) mod tests {
     fn spectral_flatness_one() {
         for val in 0..=u8::MAX {
             let val = PackedWaveformVal(val).to_f32();
-            let bin = WaveformBin {
-                peak: val,
-                energy: val,
-            };
-            let bin = FilteredWaveformBin {
-                all: bin,
-                low: bin,
-                mid: bin,
-                high: bin,
-            };
-            assert_near(bin.spectral_flatness(), 1.0);
+            assert_near(flatness(val, val, val), 1.0);
         }
     }
 }

@@ -14,13 +14,8 @@ use super::{FilteredWaveformBin, WaveformBin};
 /// Non-finite values (NaN or infinite) are treated as silence and replaced with 0.
 #[must_use]
 pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<FilteredWaveformBin> {
-    let num_bins = bins.len().min(max_bins);
-    if num_bins == 0 {
-        return vec![];
-    }
-    let start_of = |index| start_of_section(bins.len(), num_bins, index);
-    (0..num_bins)
-        .map(|index| FilteredWaveformBin::merge(&bins[start_of(index)..start_of(index + 1)]))
+    sections(bins, bins.len().min(max_bins))
+        .map(FilteredWaveformBin::merge)
         .collect()
 }
 
@@ -33,17 +28,11 @@ pub fn downsample_bins(bins: &[FilteredWaveformBin], max_bins: usize) -> Vec<Fil
 /// Non-finite values (NaN or infinite) are treated as silence and replaced with 0.
 #[must_use]
 pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<FilteredWaveformBin> {
-    if bins.is_empty() {
-        return vec![Default::default(); num_columns];
-    }
-    let start_of = |index| start_of_section(bins.len(), num_columns, index);
-    (0..num_columns)
-        .map(|index| {
-            let start = start_of(index);
-            let end = start_of(index + 1).max(start + 1);
+    sections(bins, num_columns)
+        .map(|section| {
             // The first of multiple, equally loud bins wins. `Iterator::max_by()`
             // would return the last one, which might have a different color.
-            bins[start..end]
+            section
                 .iter()
                 .map(|bin| bin.map(WaveformBin::non_finite_to_silence))
                 .reduce(|loudest, bin| {
@@ -53,22 +42,31 @@ pub fn loudest_bins(bins: &[FilteredWaveformBin], num_columns: usize) -> Vec<Fil
                         loudest
                     }
                 })
-                // Never empty
                 .unwrap_or_default()
         })
         .collect()
 }
 
-/// Divide `len` items evenly into sections
+/// Divide the bins evenly into consecutive sections
 ///
-/// Equals `index * len / num_sections`, but doesn't overflow for long tracks
-/// on 32-bit platforms.
+/// Each section contains at least one bin, i.e. bins are repeated if there are
+/// more sections than bins. The sections are only empty if there are no bins.
+fn sections(
+    bins: &[FilteredWaveformBin],
+    num_sections: usize,
+) -> impl Iterator<Item = &[FilteredWaveformBin]> {
+    (0..num_sections).map(move |index| {
+        let start = start_of_section(bins.len(), num_sections, index);
+        let end = start_of_section(bins.len(), num_sections, index + 1).max(start + 1);
+        bins.get(start..end).unwrap_or_default()
+    })
+}
+
+/// Calculate `index * len / num_sections`
 const fn start_of_section(len: usize, num_sections: usize, index: usize) -> usize {
-    // Only the product might exceed 32 bits. The quotient is always lower than
-    // `num_sections`, because `index` doesn't exceed `num_sections`.
-    #[expect(clippy::cast_possible_truncation)]
-    let remainder = (index as u64 * (len % num_sections) as u64 / num_sections as u64) as usize;
-    index * (len / num_sections) + remainder
+    // Only the product might exceed the range of `usize`. The quotient doesn't
+    // exceed `len`, because `index` doesn't exceed `num_sections`.
+    (index as u128 * len as u128 / num_sections as u128) as usize
 }
 
 /// Scale the loudest bin of a track to 1
@@ -83,16 +81,14 @@ const fn start_of_section(len: usize, num_sections: usize, index: usize) -> usiz
 ///
 /// Non-finite values (NaN or infinite) are treated as silence and replaced with 0.
 pub fn normalize_bins(bins: &mut [FilteredWaveformBin]) {
-    // A single one of them would otherwise affect the maximum and thereby all bins.
+    let mut max = WaveformBin::default();
     for bin in bins.iter_mut() {
+        // A single non-finite value would otherwise affect the maximum and
+        // thereby all bins.
         *bin = bin.map(WaveformBin::non_finite_to_silence);
+        max.peak = max.peak.max(bin.all.peak);
+        max.energy = max.energy.max(bin.all.energy);
     }
-    let max = bins
-        .iter()
-        .fold(WaveformBin::default(), |max, bin| WaveformBin {
-            peak: max.peak.max(bin.all.peak),
-            energy: max.energy.max(bin.all.energy),
-        });
     let normalize = |val: &mut f32, max: f32| {
         if max > 0.0 {
             *val = (*val / max).min(1.0);
@@ -139,7 +135,7 @@ mod tests {
             assert_eq!(start_of(0), 0);
             assert_eq!(start_of(num_sections / 2), len / 2);
             assert_eq!(start_of(num_sections), len);
-            assert!((0..num_sections).all(|index| start_of(index) <= start_of(index + 1)));
+            assert!((0..=num_sections).map(start_of).is_sorted());
         }
     }
 

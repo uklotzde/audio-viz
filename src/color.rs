@@ -5,7 +5,7 @@
 
 use std::borrow::Borrow;
 
-use super::{Bands, FilteredWaveformVal, WaveformFilter};
+use super::{Bands, FilteredWaveformVal, WaveformFilter, waveform::relative_band_powers};
 
 /// The color of each frequency band
 ///
@@ -101,7 +101,7 @@ impl SpectralGains {
         // -4.5 dB per octave corresponds to a power density of f^-1.5 per Hz, i.e.
         // f^-0.5 per octave. The constant step size is omitted, because only the
         // ratios between the bands matter.
-        let mut power = Bands::<f64>::default();
+        let mut power = [0.0; 3];
         for i in 0..INTEGRATION_STEPS {
             let position = (f64::from(i) + 0.5) / f64::from(INTEGRATION_STEPS);
             let freq_hz = min_hz * (max_hz / min_hz).powf(position);
@@ -112,18 +112,18 @@ impl SpectralGains {
                 mid,
                 high,
             } = filter.power_response(freq_hz);
-            power.low += low * density;
-            power.mid += mid * density;
-            power.high += high * density;
+            for (power, response) in power.iter_mut().zip([low, mid, high]) {
+                *power += response * density;
+            }
         }
-        let max_power = power.low.max(power.mid).max(power.high);
-        let gain = |power: f64| (max_power / power).sqrt().min(MAX_RELATIVE_GAIN);
-        let low_gain = gain(power.low);
+        let max_power = power.into_iter().fold(0.0, f64::max);
+        let [low_gain, mid_gain, high_gain] =
+            power.map(|power| (max_power / power).sqrt().min(MAX_RELATIVE_GAIN));
         #[expect(clippy::cast_possible_truncation)]
         Self {
             low: 1.0,
-            mid: (gain(power.mid) / low_gain) as f32,
-            high: (gain(power.high) / low_gain) as f32,
+            mid: (mid_gain / low_gain) as f32,
+            high: (high_gain / low_gain) as f32,
         }
     }
 
@@ -283,23 +283,7 @@ pub fn blended_spectral_colors(
     // Uses `f64`, because the weighted sum of huge values would overflow `f32`.
     let weighted_colors = vals
         .into_iter()
-        .map(|val| {
-            let val = *val.borrow();
-            // A single non-finite value would erase all adjacent colors and a negative
-            // one would subtract its color from them. The bands are checked when
-            // mixing them.
-            if !val.all.is_finite() || val.all <= 0.0 {
-                return WeightedColor::default();
-            }
-            let Some(color) = mix_bands(val, gains, &palette) else {
-                return WeightedColor::default();
-            };
-            let weight = f64::from(val.all);
-            WeightedColor {
-                weight,
-                components: color.map(|component| f64::from(component) * weight),
-            }
-        })
+        .map(|val| weighted_color(*val.borrow(), gains, &palette).unwrap_or_default())
         .collect::<Vec<_>>();
     // The weight of adjacent colors by distance, limited to those in range
     #[expect(clippy::cast_precision_loss)]
@@ -355,21 +339,40 @@ struct WeightedColor {
     components: [f64; 3],
 }
 
+/// Mix the color of a value and weight it by the level of the unfiltered signal.
+///
+/// Returns `None` for silence and for invalid values, i.e. if any component is
+/// non-finite or the level is negative. A single one of them would otherwise
+/// corrupt all adjacent colors.
+fn weighted_color(
+    val: FilteredWaveformVal,
+    gains: [f32; 3],
+    palette: &[[f32; 3]; 3],
+) -> Option<WeightedColor> {
+    let FilteredWaveformVal {
+        all,
+        low,
+        mid,
+        high,
+    } = val;
+    if !all.is_finite() || all <= 0.0 {
+        return None;
+    }
+    let weight = f64::from(all);
+    let components =
+        mix_bands([low, mid, high], gains, palette)?.map(|component| f64::from(component) * weight);
+    Some(WeightedColor { weight, components })
+}
+
 /// Mix the linear colors of all bands according to their squared, amplified values.
 ///
 /// Returns `None` for silence.
 fn mix_bands(
-    val: FilteredWaveformVal,
+    [low, mid, high]: [f32; 3],
     [low_gain, mid_gain, high_gain]: [f32; 3],
     palette: &[[f32; 3]; 3],
 ) -> Option<[f32; 3]> {
-    let amplified = FilteredWaveformVal {
-        low: val.low * low_gain,
-        mid: val.mid * mid_gain,
-        high: val.high * high_gain,
-        ..val
-    };
-    let weights = amplified.relative_band_powers()?;
+    let weights = relative_band_powers([low * low_gain, mid * mid_gain, high * high_gain])?;
     let weight_sum = weights.iter().sum::<f32>();
     let mut mixed = [0.0; 3];
     for (weight, color) in weights.iter().zip(palette) {
@@ -443,6 +446,15 @@ mod tests {
         brightness: 1.0,
     };
 
+    /// Invalid values and the valid ones that they are replaced with
+    const CLAMPED_TO_UNIT_RANGE: [(f32, f32); 5] = [
+        (2.0, 1.0),
+        (f32::INFINITY, 1.0),
+        (-1.0, 0.0),
+        (f32::NEG_INFINITY, 0.0),
+        (f32::NAN, 0.0),
+    ];
+
     /// Configuration for the default filter
     fn default_config() -> SpectralColorConfig {
         SpectralColorConfig::for_filter(&default_filter())
@@ -506,7 +518,7 @@ mod tests {
     fn gains_compensate_for_spectral_tilt() {
         let weights = |gains: SpectralGains| {
             let palette = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
-            mix_bands(val(0.5, 0.25, 0.1), gains.normalized(), &palette).map(Into::into)
+            mix_bands([0.5, 0.25, 0.1], gains.normalized(), &palette).map(Into::into)
         };
         assert_near(weights(SpectralGains::UNITY), (0.775, 0.194, 0.031));
         assert_near(weights(default_config().gains), (0.500, 0.335, 0.165));
@@ -722,13 +734,7 @@ mod tests {
             };
             color(val(0.5, 0.4, 0.3), &config).unwrap()
         };
-        for (invalid, valid) in [
-            (2.0, 1.0),
-            (f32::INFINITY, 1.0),
-            (-1.0, 0.0),
-            (f32::NEG_INFINITY, 0.0),
-            (f32::NAN, 0.0),
-        ] {
+        for (invalid, valid) in CLAMPED_TO_UNIT_RANGE {
             assert_eq!(color(invalid, 1.0), color(valid, 1.0), "{invalid}");
             assert_eq!(color(0.0, invalid), color(0.0, valid), "{invalid}");
         }
@@ -746,13 +752,7 @@ mod tests {
             };
             color(val(0.5, 0.2, 0.1), &config).unwrap()
         };
-        for (invalid, valid) in [
-            (2.0, 1.0),
-            (f32::INFINITY, 1.0),
-            (-1.0, 0.0),
-            (f32::NEG_INFINITY, 0.0),
-            (f32::NAN, 0.0),
-        ] {
+        for (invalid, valid) in CLAMPED_TO_UNIT_RANGE {
             assert_eq!(color(invalid), color(valid), "{invalid}");
         }
     }
